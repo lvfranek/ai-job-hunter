@@ -527,12 +527,27 @@ export function resolveJobPlaces(
   modelCities: string[] = [],
 ): PlacePoints[] {
   const country = countryOf(job.country_code);
-  if (job.postal_code) {
-    const hit = lookupPostcode(index, job.postal_code, country, job.location ?? undefined);
-    if (hit) return [hit];
+  const postingText = [job.title, job.description].filter(Boolean).join("\n");
+  const placesOf = (cities: string[]) => {
+    const found: PlacePoints[] = [];
+    for (const city of cities) {
+      for (const place of resolveLocationText(index, city, country)) {
+        if (!found.some((p) => p.label === place.label)) found.push(place);
+      }
+    }
+    return found;
+  };
+  // Cities the model read that the posting names outright.
+  const named = placesOf(modelCities.filter((c) => mentionedIn(postingText, c)));
+  const postcode = job.postal_code
+    ? lookupPostcode(index, job.postal_code, country, job.location ?? undefined)
+    : null;
+  const fromBoard = postcode ? [postcode] : resolveLocationText(index, job.location, country);
+  if (fromBoard.length > 0) {
+    // The board names one office; a posting may offer several ("Hamburg,
+    // Berlin oder Stuttgart"), and any of them will do.
+    return [...fromBoard, ...named.filter((p) => !fromBoard.some((b) => b.label === p.label))];
   }
-  const fromBoard = resolveLocationText(index, job.location, country);
-  if (fromBoard.length > 0) return fromBoard;
   // "Home Office" has no place, and the board's coordinates for it point
   // anywhere — once 5,000 km away. Fall through to the posting's own text.
   if (
@@ -548,18 +563,7 @@ export function resolveJobPlaces(
       },
     ];
   }
-  const postingText = [job.title, job.description].filter(Boolean).join("\n");
-  const placesOf = (cities: string[]) => {
-    const found: PlacePoints[] = [];
-    for (const city of cities) {
-      for (const place of resolveLocationText(index, city, country)) {
-        if (!found.some((p) => p.label === place.label)) found.push(place);
-      }
-    }
-    return found;
-  };
   // A city the model read that the posting names outright is the best clue left.
-  const named = placesOf(modelCities.filter((c) => mentionedIn(postingText, c)));
   if (named.length > 0) return named;
   // Then an address written in the posting.
   const written = findPlacesInText(index, job.description);
@@ -568,6 +572,17 @@ export function resolveJobPlaces(
   // It once invented "Hamburg" for a Regensburg posting — but that posting had
   // an address, which wins above; ignoring every inference left real jobs unplaced.
   return placesOf(modelCities);
+}
+
+/** Place names as places, each resolved on its own; names that don't resolve are left out. */
+export function resolveCities(index: PlaceIndex, cities: string[]): PlacePoints[] {
+  const found: PlacePoints[] = [];
+  for (const city of cities) {
+    for (const place of resolveLocationText(index, city)) {
+      if (!found.some((p) => p.label === place.label)) found.push(place);
+    }
+  }
+  return found;
 }
 
 /** The candidate's cities as places; names that don't resolve are reported, never guessed. */

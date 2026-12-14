@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { toChanceResult } from "./ai/job-scorer";
+import { judgePosting, type PostingMatch, type PostingRead } from "./ai/job-scorer";
 import data from "./geo/places-dach.json";
-import { buildPlaceIndex, resolveHomes, resolveJobPlaces } from "./geo/places";
+import { buildPlaceIndex, resolveHomes } from "./geo/places";
 import { toCandidate, type CandidatePreferences } from "./scoring-rules";
 
 // End to end through everything but the model: a model answer goes through
@@ -12,7 +12,8 @@ const index = buildPlaceIndex(data);
 
 const prefs: CandidatePreferences = {
   remote_ok: true,
-  office_ok: true,
+  hybrid_ok: true,
+  onsite_ok: true,
   excluded_employment_types: ["werkstudent", "praktikum", "ausbildung"],
   work_time_models: [],
   experience_years: 2,
@@ -38,9 +39,22 @@ const tsRequirements = [
   { text: "Deutsch C1", kind: "language", status: "met", evidence: "Deutsch: Muttersprache" },
 ];
 
+interface Answer {
+  requirements?: Array<{ text: string; kind: string; status: string; evidence: string | null }>;
+  required_years?: number | null;
+  posting_level?: "junior" | "mid" | "senior";
+  task_fit?: "same" | "adjacent" | "different";
+  work_arrangement?: "remote" | "hybrid" | "onsite" | "unknown";
+  remote_certain?: boolean;
+  office_days_per_week?: number | null;
+  work_model_quote?: string | null;
+  work_locations?: string[];
+}
+
+/** What both AI steps would answer, built from one flat description of the posting. */
 function score(
   posting: { title: string; description: string; location?: string | null },
-  answer: Record<string, unknown>,
+  answer: Answer,
 ) {
   const job = {
     id: "1",
@@ -52,21 +66,47 @@ function score(
     latitude: null,
     longitude: null,
   };
-  const entry = {
+  const requirements = answer.requirements ?? tsRequirements;
+  const read: PostingRead = {
     job_id: "1",
-    requirements: tsRequirements,
-    required_years: 1,
-    posting_level: "junior",
-    task_fit: "same",
-    work_arrangement: "hybrid",
-    work_locations: [],
+    role_summary: "Builds web frontends.",
+    tasks: [],
+    must_have: requirements.map((r) => ({
+      any_of: [r.text],
+      kind: r.kind as PostingRead["must_have"][number]["kind"],
+    })),
+    nice_to_have: [],
+    min_years: answer.required_years === undefined ? 1 : answer.required_years,
+    seniority: answer.posting_level ?? "junior",
+    degree_required: "none",
+    degree_alternative: false,
+    work_model: answer.work_arrangement ?? "hybrid",
+    remote_certain: answer.remote_certain ?? true,
+    office_days_per_week: answer.office_days_per_week ?? null,
+    work_model_quote: answer.work_model_quote ?? null,
+    remote_countries: [],
+    residence_required_in: [],
+    work_locations: answer.work_locations ?? [],
     contract_form: "regular",
     work_time: "fulltime",
-    dealbreaker: null,
-    reasoning: "",
-    ...answer,
   };
-  return toChanceResult(entry, job, candidate, (cities) => resolveJobPlaces(index, job, cities));
+  const match: PostingMatch = {
+    job_id: "1",
+    requirements: requirements.map((r, i) => ({
+      index: i + 1,
+      status: r.status as PostingMatch["requirements"][number]["status"],
+      evidence: r.evidence,
+      specific: true,
+      core: false,
+    })),
+    task_fit: answer.task_fit ?? "same",
+    main_activity: "building web frontends",
+    dealbreakers: [],
+    biggest_gap: "",
+    chance: "very_good",
+    reasoning: "",
+  };
+  return judgePosting(job, read, match, candidate, { index, homes })!;
 }
 
 const text = (extra: string) => `${extra}\n${"Wir bauen Software für unsere Kunden. ".repeat(20)}`;
@@ -196,27 +236,56 @@ describe("remote work", () => {
     expect(out.distance_km).toBeNull();
   });
 
-  it("counts a general home-office mention as remote", () => {
+  it("counts a general home-office mention as remote, but not certain", () => {
     const out = score(
       {
         title: "Frontend Developer",
         description: text("Moderne Büros, Home-Office möglich"),
         location: "München",
       },
-      { work_arrangement: "remote" },
+      { work_arrangement: "remote", remote_certain: false },
     );
     expect(out.work_arrangement).toBe("remote");
-    expect(out.distance_km).toBeNull();
+    expect(out.distance_km).toBeGreaterThan(25);
+    // Office days in München would be too far: not certain enough for Very good.
+    expect(out.chance).toBe("good");
+    expect(out.downgrades[0]).toMatch(/^Remote not certain/);
   });
 
-  it("doesn't believe remote when the posting names office days", () => {
+  it("turns a hybrid reading into remote when the quote only says home office is possible", () => {
+    const out = score(
+      {
+        title: "Frontend Developer",
+        description: text("Büro in München, Homeoffice möglich"),
+        location: "München",
+      },
+      { work_arrangement: "hybrid", work_model_quote: "Homeoffice möglich" },
+    );
+    expect(out.work_arrangement).toBe("remote");
+    expect(out.blocker).toBeNull();
+  });
+
+  it("keeps hybrid when the posting names office days somewhere", () => {
+    const out = score(
+      {
+        title: "Frontend Developer",
+        description: text("Homeoffice möglich. 3 Tage im Büro in München."),
+        location: "München",
+      },
+      { work_arrangement: "hybrid", work_model_quote: "Homeoffice möglich" },
+    );
+    expect(out.work_arrangement).toBe("hybrid");
+    expect(out.chance).toBe("low");
+  });
+
+  it("makes remote with office days hybrid", () => {
     const out = score(
       {
         title: "Frontend Developer",
         description: text("Moderne Büros, 3 Tage im Büro und 2 Tage Home-Office"),
         location: "München",
       },
-      { work_arrangement: "remote" },
+      { work_arrangement: "remote", office_days_per_week: 3 },
     );
     expect(out.work_arrangement).toBe("hybrid");
     // Not remote after all, and München is far outside both radii.

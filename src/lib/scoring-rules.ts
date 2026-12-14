@@ -1,8 +1,11 @@
-// The chance tier is decided here, not by the model. Asked for a number, the
-// model drifted between runs and talked itself into a 95 for a posting that
-// wants four years when the candidate has one. So the model only reports
-// facts about the posting plus a checklist of its must-haves, and this file
-// turns those into a tier — deterministically, with every reason spelled out.
+// The hard part of the chance tier is decided here, not by the model. Scoring
+// runs in three steps (ai/job-scorer.ts):
+//   1. the model reads the posting and reports facts only — must-haves,
+//      years, degree, work model … — without seeing the candidate;
+//   2. this file checks those facts against the preferences: anything that
+//      rules the job out (blockers) makes it Low, and no further AI call is made;
+//   3. only then does the model compare the must-haves with the profile and
+//      propose a tier, which the caps here can only ever lower.
 //
 // Pure module, no server imports: the dashboard imports SCORING_VERSION.
 
@@ -24,7 +27,7 @@ import type { Preferences } from "@/lib/types";
  * the next run — otherwise a fix here would only ever reach newly scraped jobs.
  * Bump it whenever a change should re-score existing jobs.
  */
-export const SCORING_VERSION = 12;
+export const SCORING_VERSION = 13;
 
 export type WorkArrangement = "remote" | "hybrid" | "onsite";
 export type PostingLevel = "junior" | "mid" | "senior";
@@ -36,6 +39,14 @@ export type ExcludableContract = Exclude<ContractForm, "regular">;
 export type WorkTime = "fulltime" | "parttime" | "both" | "minijob";
 /** How the posting's day-to-day tasks relate to what the candidate has done and wants to do. */
 export type TaskFit = "same" | "adjacent" | "different";
+/** Formal education, lowest first. "none" = no formal degree. */
+export type Degree = "none" | "ausbildung" | "bachelor" | "master" | "phd";
+
+/** A must-have as the posting states it: met by any one of its options ("Java or Kotlin"). */
+export interface MustHave {
+  anyOf: string[];
+  kind: RequirementKind;
+}
 
 /** What the model read out of one posting — facts only, no judgement about the candidate. */
 export interface PostingFacts {
@@ -45,6 +56,24 @@ export interface PostingFacts {
   requiredYears: number | null;
   /** null when the posting says nothing about where the work happens. */
   arrangement: WorkArrangement | null;
+  /**
+   * For remote: false when the posting only says home office is possible
+   * ("Homeoffice möglich") without ruling out office days. Counted as remote,
+   * shown as uncertain.
+   */
+  remoteCertain?: boolean;
+  /** ISO country codes remote work is limited to ("Remote within Austria" → ["AT"]); [] = not limited. */
+  remoteCountries?: string[];
+  /** Where the posting requires you to live ("Wohnsitz in Berlin"), resolved; [] = anywhere. */
+  residencePlaces?: PlacePoints[];
+  /** The highest degree the posting requires; null or "none" = none. */
+  degreeRequired?: Degree | null;
+  /** The posting accepts an alternative to the degree ("oder vergleichbare Qualifikation"). */
+  degreeAlternative?: boolean;
+  /** The must-haves as the posting states them, before they are checked against the profile. */
+  mustHaves?: MustHave[];
+  /** The tier the model proposed in step 3; null when it wasn't asked. */
+  proposedChance?: Chance | null;
   contractForm: ContractForm | null;
   workTime: WorkTime | null;
   taskFit: TaskFit | null;
@@ -85,9 +114,6 @@ export const CONTRACT_FORMS: ContractForm[] = [
 ];
 export const WORK_TIMES: WorkTime[] = ["fulltime", "parttime", "both", "minijob"];
 export const TASK_FITS: TaskFit[] = ["same", "adjacent", "different"];
-
-// Synonyms the model reaches for despite the prompt.
-const LEVEL_ALIASES: Record<string, PostingLevel> = { entry: "junior", lead: "senior" };
 
 function pick<T extends string>(value: unknown, allowed: T[]): T | null {
   const text = String(value ?? "")
@@ -155,35 +181,6 @@ export function normalizeRequirements(raw: unknown): Requirement[] {
     if (requirements.length === MAX_REQUIREMENTS) break;
   }
   return requirements;
-}
-
-export function readPostingFacts(
-  entry: Record<string, unknown>,
-  job: { title: string; description: string | null },
-): PostingFacts {
-  const years = Number(entry.required_years);
-  const rawLevel = String(entry.posting_level ?? "")
-    .toLowerCase()
-    .trim();
-  return {
-    title: job.title,
-    level: pick(rawLevel, LEVELS) ?? LEVEL_ALIASES[rawLevel] ?? null,
-    requiredYears:
-      entry.required_years != null && Number.isFinite(years) && years > 0 ? years : null,
-    arrangement: pick(entry.work_arrangement, ARRANGEMENTS),
-    contractForm: pick(entry.contract_form, CONTRACT_FORMS),
-    workTime: pick(entry.work_time, WORK_TIMES),
-    taskFit: pick(entry.task_fit, TASK_FITS),
-    requirements: normalizeRequirements(entry.requirements),
-    dealbreaker: textOrNull(entry.dealbreaker),
-    descriptionChars: job.description?.trim().length ?? 0,
-    workLocations: Array.isArray(entry.work_locations)
-      ? entry.work_locations
-          .filter((l): l is string => typeof l === "string" && l.trim() !== "")
-          .slice(0, 5)
-      : [],
-    places: [],
-  };
 }
 
 // ---- checking the model's claims ------------------------------------------------
@@ -270,6 +267,16 @@ export function verifyRequirements(
   candidate: Candidate,
 ): Requirement[] {
   return requirements.map((requirement) => {
+    if (requirement.kind === "language") {
+      const status = languageStatus(requirement.text, candidate.languages);
+      if (status !== null && status !== requirement.status) {
+        return {
+          ...requirement,
+          status,
+          evidence: status === "missing" ? null : requirement.evidence,
+        };
+      }
+    }
     if (requirement.status === "missing") return requirement;
     // Nothing to check a language against when the profile names none.
     if (requirement.kind === "language" && !candidate.languagesStated) return requirement;
@@ -290,6 +297,120 @@ export function verifyRequirements(
     if (!specific) return { ...requirement, status: "partial", evidence: null };
     return { ...requirement, status: "missing", evidence: null };
   });
+}
+
+// ---- spoken languages -----------------------------------------------------------
+// Checked in code: the model has confused "German C1" with the candidate's
+// "Englisch B1" before. A requirement or a profile entry it can't parse is
+// left to the model.
+
+const LANGUAGES: Record<string, string> = {
+  deutsch: "de",
+  german: "de",
+  englisch: "en",
+  english: "en",
+  franzoesisch: "fr",
+  french: "fr",
+  spanisch: "es",
+  spanish: "es",
+  italienisch: "it",
+  italian: "it",
+  polnisch: "pl",
+  polish: "pl",
+  niederlaendisch: "nl",
+  dutch: "nl",
+  tuerkisch: "tr",
+  turkish: "tr",
+  russisch: "ru",
+  russian: "ru",
+  portugiesisch: "pt",
+  portuguese: "pt",
+  arabisch: "ar",
+  arabic: "ar",
+  ukrainisch: "uk",
+  ukrainian: "uk",
+  chinesisch: "zh",
+  chinese: "zh",
+  mandarin: "zh",
+  japanisch: "ja",
+  japanese: "ja",
+  schwedisch: "sv",
+  swedish: "sv",
+  daenisch: "da",
+  danish: "da",
+  tschechisch: "cs",
+  czech: "cs",
+  rumaenisch: "ro",
+  romanian: "ro",
+  ungarisch: "hu",
+  hungarian: "hu",
+  griechisch: "el",
+  greek: "el",
+  kroatisch: "hr",
+  croatian: "hr",
+};
+
+// CEFR levels as numbers; native speakers above C2.
+const CEFR: Record<string, number> = { a1: 1, a2: 2, b1: 3, b2: 4, c1: 5, c2: 6 };
+const LEVEL_WORDS: Array<[RegExp, number]> = [
+  [/muttersprach|native|erstsprache|mother tongue/, 7],
+  [
+    /verhandlungssicher|fliessend|fluent|business|exzellent|excellent|sehr gut|very good|proficient/,
+    5,
+  ],
+  [/\bgut\b|good|solide|solid/, 4],
+  [/grundkenntnisse|basic|elementar|grundlegend/, 2],
+];
+
+function languageLevel(text: string): number | null {
+  const norm = normalizeEvidence(text);
+  let best: number | null = null;
+  for (const word of norm.split(" ")) if (CEFR[word]) best = Math.max(best ?? 0, CEFR[word]);
+  for (const [pattern, level] of LEVEL_WORDS) {
+    if (pattern.test(norm)) best = Math.max(best ?? 0, level);
+  }
+  return best;
+}
+
+function languageOf(text: string): string | null {
+  for (const word of normalizeEvidence(text).split(" ")) {
+    const stem = word.replace(/(?:kenntnisse|sprache)$/, "");
+    if (LANGUAGES[stem]) return LANGUAGES[stem];
+  }
+  return null;
+}
+
+/** The candidate's languages, each with the highest level they state for it. */
+export function spokenLanguages(text: string | null | undefined): Map<string, number | null> {
+  const spoken = new Map<string, number | null>();
+  for (const part of (text ?? "").split(/[,;\n]+/)) {
+    const language = languageOf(part);
+    if (!language) continue;
+    const level = languageLevel(part);
+    const known = spoken.get(language);
+    spoken.set(language, known == null ? level : Math.max(known, level ?? 0));
+  }
+  return spoken;
+}
+
+/**
+ * A language requirement against the profile: met at or above the level
+ * asked, partial one level below, missing further below or not spoken at
+ * all. null when the requirement or the profile's entry can't be read.
+ */
+export function languageStatus(
+  requirement: string,
+  spoken: Map<string, number | null>,
+): RequirementStatus | null {
+  const language = languageOf(requirement);
+  if (!language || spoken.size === 0) return null;
+  if (!spoken.has(language)) return "missing";
+  const have = spoken.get(language) ?? null;
+  // "Deutsch" without a level asks for good German.
+  const asked = languageLevel(requirement) ?? 4;
+  if (have === null) return null;
+  if (have >= asked) return "met";
+  return have === asked - 1 ? "partial" : "missing";
 }
 
 // What a posting has to say before "remote" is believed. The candidate wants
@@ -334,30 +455,23 @@ const NO_REMOTE = new RegExp(
 // Office presence without a number: "Hybrid", "vor Ort", "on-site", "Präsenz".
 const OFFICE_HINT = /\bhybrid|vor[\s-]ort|on[\s-]?site|pr(?:ä|ae)senz/i;
 
+/** Whether a posting names fixed office days or a share of office time anywhere. */
+export function namesOfficePresence(text: string): boolean {
+  return OFFICE_PRESENCE.test(text);
+}
+
 /**
- * "remote" from the model only counts when the posting itself says so, and
- * not when it also names fixed office days (then hybrid) or rules home office
- * out (then on-site). The other way round, "hybrid" becomes remote when the
- * posting only says home office is possible and names no office presence:
- * the model reads "Büros in Hamburg, Homeoffice möglich" as hybrid despite
- * the prompt. On-site from the model is kept as it is.
+ * Whether a few words of a posting say only that home office is possible —
+ * "Homeoffice möglich", "mobiles Arbeiten" — naming no office days, no
+ * office presence and not ruling it out.
  */
-export function confirmRemote(
-  arrangement: WorkArrangement | null,
-  postingText: string,
-): WorkArrangement | null {
-  if (arrangement === "hybrid") {
-    const homeOfficeOnly =
-      REMOTE_EVIDENCE.test(postingText) &&
-      !OFFICE_PRESENCE.test(postingText) &&
-      !NO_REMOTE.test(postingText) &&
-      !OFFICE_HINT.test(postingText);
-    return homeOfficeOnly ? "remote" : "hybrid";
-  }
-  if (arrangement !== "remote") return arrangement;
-  if (OFFICE_PRESENCE.test(postingText)) return "hybrid";
-  if (NO_REMOTE.test(postingText)) return "onsite";
-  return REMOTE_EVIDENCE.test(postingText) ? "remote" : null;
+export function onlyHomeOfficePossible(text: string): boolean {
+  return (
+    REMOTE_EVIDENCE.test(text) &&
+    !OFFICE_PRESENCE.test(text) &&
+    !NO_REMOTE.test(text) &&
+    !OFFICE_HINT.test(text)
+  );
 }
 
 // ---- the candidate ------------------------------------------------------------
@@ -365,7 +479,8 @@ export function confirmRemote(
 export type CandidatePreferences = Pick<
   Preferences,
   | "remote_ok"
-  | "office_ok"
+  | "hybrid_ok"
+  | "onsite_ok"
   | "excluded_employment_types"
   | "work_time_models"
   | "experience_years"
@@ -374,24 +489,112 @@ export type CandidatePreferences = Pick<
   | "own_skills"
   | "basic_skills"
   | "spoken_languages"
->;
+> &
+  Partial<
+    Pick<
+      Preferences,
+      "lacking_skills" | "highest_degree" | "relevant_experience_years" | "remote_country"
+    >
+  >;
+
+/** Whether hybrid or on-site work is fine at all — the commute cities only count then. */
+export function isOfficeOk(prefs: Pick<Preferences, "hybrid_ok" | "onsite_ok">): boolean {
+  return prefs.hybrid_ok !== false || prefs.onsite_ok !== false;
+}
 
 /** The preferences, reduced to what the rules compare against. */
 export interface Candidate {
   remoteOk: boolean;
-  officeOk: boolean;
+  hybridOk: boolean;
+  onsiteOk: boolean;
+  /** ISO code of the country they live in; null = remote jobs aren't checked by country. */
+  remoteCountry: string | null;
+  /** Their highest degree; null = not stated, degrees aren't checked. */
+  degree: Degree | null;
+  /** Normalised skills they say they don't have: a must-have naming one rules the job out. */
+  lackingSkills: string[];
   excludedContracts: ExcludableContract[];
   /** vollzeit | teilzeit | minijob; empty = every working time is fine. */
   workTimes: string[];
   experienceYears: number | null;
+  /** Years in the kind of work they're looking for; null = same as experienceYears. */
+  relevantYears: number | null;
   /** The level they picked; jobs above it are held back. */
   level: PostingLevel;
   hasDealbreakers: boolean;
+  /** Their dealbreakers as separate items, judged one by one. */
+  dealbreakerItems: string[];
   /** Cities they'd commute to; empty when office work isn't wanted or none were given. */
   homes: Home[];
   /** Normalised profile text a requirement's evidence must appear in. */
   profile: { strong: string; basic: string };
   languagesStated: boolean;
+  /** Their languages and levels, for the language check. */
+  languages: Map<string, number | null>;
+}
+
+export const DEGREES: Degree[] = ["none", "ausbildung", "bachelor", "master", "phd"];
+const CANDIDATE_DEGREES: Degree[] = ["none", "ausbildung", "bachelor", "master"];
+const DEGREE_LABEL: Record<Degree, string> = {
+  none: "No degree",
+  ausbildung: "Vocational training",
+  bachelor: "Bachelor's degree",
+  master: "Master's degree",
+  phd: "PhD",
+};
+
+/**
+ * The candidate's dealbreakers as separate items, so each is judged on its
+ * own: asked about "Kundenakquise, Vertrieb" as one, the model saw it in a
+ * developer job "built together with customers".
+ */
+export function dealbreakerItems(text: string | null | undefined): string[] {
+  return (text ?? "")
+    .split(/[,;\n]+|\.\s+/)
+    .map((s) => s.trim().replace(/\.$/, ""))
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+function lackingSkillList(text: string | null | undefined): string[] {
+  return (text ?? "")
+    .split(/[,;\n]+/)
+    .map(normalizeEvidence)
+    .filter((s) => s.length > 0);
+}
+
+/** Whether `phrase` appears in `text` as whole words ("go" in "go backend", not in "google"). */
+function containsPhrase(text: string, phrase: string): boolean {
+  return ` ${normalizeEvidence(text)} `.includes(` ${phrase} `);
+}
+
+/** The lacking skill an option names, if any. */
+function lackingIn(option: string, lacking: string[]): string | null {
+  return lacking.find((skill) => containsPhrase(option, skill)) ?? null;
+}
+
+/**
+ * A must-have every option of which is on the candidate's "don't have" list:
+ * "Kubernetes" blocks, "Java or Kotlin" only when both are listed.
+ */
+export function lackingMustHave(mustHave: MustHave, lacking: string[]): string | null {
+  if (lacking.length === 0 || mustHave.kind === "language" || mustHave.anyOf.length === 0) {
+    return null;
+  }
+  const hits = mustHave.anyOf.map((option) => lackingIn(option, lacking));
+  return hits.every(Boolean) ? mustHave.anyOf.join(" or ") : null;
+}
+
+/** A checked requirement naming only skills the candidate says they lack is missing, whatever the model said. */
+export function applyLackingSkills(requirements: Requirement[], lacking: string[]): Requirement[] {
+  if (lacking.length === 0) return requirements;
+  return requirements.map((r) => {
+    if (r.kind === "language") return r;
+    const options = r.text.split(/\s+(?:or|oder)\s+|\s*\/\s*/i);
+    return options.every((o) => lackingIn(o, lacking))
+      ? { ...r, status: "missing", evidence: null }
+      : r;
+  });
 }
 
 function yearsOrNull(value: unknown): number | null {
@@ -402,17 +605,23 @@ function yearsOrNull(value: unknown): number | null {
 
 /** `homes` are the candidate's cities, already resolved to points on the server. */
 export function toCandidate(prefs: CandidatePreferences, homes: Home[] = []): Candidate {
-  const officeOk = prefs.office_ok !== false;
+  const officeOk = isOfficeOk(prefs);
   return {
     remoteOk: prefs.remote_ok !== false,
-    officeOk,
+    hybridOk: prefs.hybrid_ok !== false,
+    onsiteOk: prefs.onsite_ok !== false,
+    remoteCountry: textOrNull(prefs.remote_country)?.toUpperCase() ?? null,
+    degree: pick(prefs.highest_degree, CANDIDATE_DEGREES),
+    lackingSkills: lackingSkillList(prefs.lacking_skills),
     excludedContracts: (prefs.excluded_employment_types ?? []).filter(
       (c): c is ExcludableContract => c in CONTRACT_IN_TITLE,
     ),
     workTimes: prefs.work_time_models ?? [],
     experienceYears: yearsOrNull(prefs.experience_years),
+    relevantYears: yearsOrNull(prefs.relevant_experience_years),
     level: pick(prefs.level, LEVELS) ?? "mid",
     hasDealbreakers: Boolean(prefs.dealbreakers?.trim()),
+    dealbreakerItems: dealbreakerItems(prefs.dealbreakers),
     homes: officeOk ? homes : [],
     profile: {
       // Dealbreakers are wishes, not abilities — never evidence.
@@ -422,6 +631,7 @@ export function toCandidate(prefs: CandidatePreferences, homes: Home[] = []): Ca
       basic: normalizeEvidence(prefs.basic_skills ?? ""),
     },
     languagesStated: Boolean(prefs.spoken_languages?.trim()),
+    languages: spokenLanguages(prefs.spoken_languages),
   };
 }
 
@@ -511,22 +721,18 @@ function coverage(requirements: Requirement[]): number {
 }
 
 /**
- * The tier the checklist alone earns, before any rule pulls it down. The core
- * requirements — what the role is built around — weigh most; the rest counts
- * as a share. Missing one side requirement out of eight still leaves a Very
- * good; missing the main technology never does.
+ * The tier the checklist alone earns, before any rule pulls it down. Very good
+ * needs every must-have met — a single gap, or one only partly met, is at most
+ * Good. Below that the core requirements — what the role is built around —
+ * weigh most, and the rest counts as a share.
  */
 export function checklistChance(requirements: Requirement[]): Chance {
   const share = coverage(requirements);
   const core = coreRequirements(requirements);
   const coreMissing = core.filter((r) => r.status === "missing").length;
-  const coreAllMet = core.every((r) => r.status === "met");
-  const missing = requirements.filter((r) => r.status === "missing").length;
   if (
     requirements.length >= MIN_REQUIREMENTS_FOR_TOP &&
-    coreAllMet &&
-    missing <= 1 &&
-    share >= 0.8
+    requirements.every((r) => r.status === "met")
   ) {
     return "very_good";
   }
@@ -567,11 +773,46 @@ function nearestHome(places: PlacePoints[], homes: Home[]) {
 // Reasons are joined with "; " — a place name must never carry one.
 const asLabel = (text: string) => text.replace(/;/g, ",");
 
+const ARRANGEMENT_ACCEPTED: Record<WorkArrangement, (c: Candidate) => boolean> = {
+  remote: (c) => c.remoteOk,
+  hybrid: (c) => c.hybridOk,
+  onsite: (c) => c.onsiteOk,
+};
+
+const ARRANGEMENT_REFUSED: Record<WorkArrangement, string> = {
+  remote: "you don't want fully remote jobs",
+  hybrid: "you don't want hybrid jobs",
+  onsite: "you don't want on-site jobs",
+};
+
+const radiiText = (homes: Home[]) =>
+  homes.map((h) => `${h.radiusKm} km of ${asLabel(h.label)}`).join(" or ");
+
+const DEGREE_RANK: Record<Degree, number> = {
+  none: 0,
+  ausbildung: 1,
+  bachelor: 2,
+  master: 3,
+  phd: 4,
+};
+
+export interface BlockerCheck {
+  /** Hard rules this posting breaks — any one makes it Low. */
+  blockers: string[];
+  /** Notes and caps from the same checks, in the downgrades' format. */
+  downgrades: string[];
+  /** The highest tier these checks still allow. */
+  ceiling: Chance;
+  distanceKm: number | null;
+  workLocation: string | null;
+}
+
 /**
- * The tier for one posting: Low on any hard blocker, otherwise the checklist's
- * tier pulled down by every cap that applies.
+ * Step 2: everything that can rule a job out from the posting's facts alone,
+ * before the model ever compares it with the profile. Deterministic: the same
+ * facts and preferences always give the same answer.
  */
-export function computeChance(facts: PostingFacts, candidate: Candidate): ChanceVerdict {
+export function checkBlockers(facts: PostingFacts, candidate: Candidate): BlockerCheck {
   const blockers: string[] = [];
   const downgrades: string[] = [];
   let ceiling: Chance = "very_good";
@@ -580,43 +821,86 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     downgrades.push(`${reason} – ${cap(tier)}`);
   };
 
-  // Where the work happens. Remote jobs count when remote is fine. Anything
-  // else needs office work to be fine, and then a place inside one of the
-  // candidate's radii — without cities, any place is fine.
+  // ---- where the work happens ----
+  // The commute cities only ever count for office days: a remote job is never
+  // measured, wherever the company sits.
   let distanceKm: number | null = null;
   let workLocation: string | null = null;
+  const officeOk = candidate.hybridOk || candidate.onsiteOk;
+  const measure = () => {
+    if (candidate.homes.length === 0 || facts.places.length === 0) return null;
+    // Measured from the edge of each city's area (all its postcodes), so
+    // "Hamburg + 10 km" includes Norderstedt.
+    const nearest = nearestHome(facts.places, candidate.homes);
+    distanceKm = Math.round(nearest.km);
+    workLocation = asLabel(nearest.place);
+    return nearest;
+  };
+
   if (facts.arrangement === "remote") {
     if (!candidate.remoteOk) {
-      blockers.push(`${ARRANGEMENT_BLOCKED_LABEL.remote} – you don't want fully remote jobs`);
+      blockers.push(`${ARRANGEMENT_BLOCKED_LABEL.remote} – ${ARRANGEMENT_REFUSED.remote}`);
     }
-  } else if (!candidate.officeOk) {
-    blockers.push(
-      facts.arrangement === null
-        ? "Not clearly remote – the posting never says it's remote"
-        : `${ARRANGEMENT_BLOCKED_LABEL[facts.arrangement]} – you only want 100% remote`,
-    );
-  } else if (candidate.homes.length > 0) {
-    if (facts.places.length > 0) {
-      // Measured from the edge of each city's area (all its postcodes), so
-      // "Hamburg + 10 km" includes Norderstedt.
-      const nearest = nearestHome(facts.places, candidate.homes);
-      distanceKm = Math.round(nearest.km);
-      workLocation = asLabel(nearest.place);
+    const countries = facts.remoteCountries ?? [];
+    if (
+      candidate.remoteCountry &&
+      countries.length > 0 &&
+      !countries.includes(candidate.remoteCountry)
+    ) {
+      blockers.push(
+        `Remote only from ${countries.join("/")} – you live in ${candidate.remoteCountry}`,
+      );
+    }
+    const residence = facts.residencePlaces ?? [];
+    if (residence.length > 0 && candidate.homes.length > 0) {
+      const nearest = nearestHome(residence, candidate.homes);
       if (!nearest.within) {
-        const radii = candidate.homes
-          .map((h) => `${h.radiusKm} km of ${asLabel(h.label)}`)
-          .join(" or ");
         blockers.push(
-          `Office in ${workLocation}, ${distanceKm} km away – you want within ${radii}`,
+          `Must live in or near ${asLabel(nearest.place)} – you want within ${radiiText(candidate.homes)}`,
         );
       }
-    } else {
-      // Not a cap: only a job that's provably too far is held back.
+    }
+    if (facts.remoteCertain === false) {
+      // "Homeoffice möglich" may still mean office days. That only matters
+      // when office days there wouldn't be fine.
+      const nearest = measure();
+      const officeWouldFail = !candidate.hybridOk || (nearest !== null && !nearest.within);
+      if (officeWouldFail) {
+        limitTo("good", "Remote not certain – the posting only says home office is possible");
+      } else {
+        downgrades.push("Remote not certain – the posting only says home office is possible");
+      }
+    }
+  } else if (facts.arrangement !== null) {
+    if (!ARRANGEMENT_ACCEPTED[facts.arrangement](candidate)) {
+      blockers.push(
+        `${ARRANGEMENT_BLOCKED_LABEL[facts.arrangement]} – ${ARRANGEMENT_REFUSED[facts.arrangement]}`,
+      );
+    } else if (candidate.homes.length > 0) {
+      const nearest = measure();
+      if (nearest === null) {
+        // Not a cap: only a job that's provably too far is held back.
+        downgrades.push("Location unknown – check the distance yourself");
+      } else if (!nearest.within) {
+        blockers.push(
+          `Office in ${workLocation}, ${distanceKm} km away – you want within ${radiiText(candidate.homes)}`,
+        );
+      }
+    }
+  } else if (!officeOk) {
+    blockers.push("Not clearly remote – the posting never says it's remote");
+  } else if (candidate.homes.length > 0) {
+    // The posting says nothing about the workplace: could be remote, could be
+    // the office. Far away is a doubt, not proof.
+    const nearest = measure();
+    if (nearest === null) {
       downgrades.push("Location unknown – check the distance yourself");
+    } else if (!nearest.within) {
+      limitTo("fair", `Work model not stated, office in ${workLocation} is ${distanceKm} km away`);
     }
   }
 
-  // Contract form.
+  // ---- contract form ----
   // What the candidate doesn't accept is Low, whether the title or only the
   // text says so.
   for (const form of candidate.excludedContracts) {
@@ -625,7 +909,7 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     }
   }
 
-  // Working time.
+  // ---- working time ----
   if (facts.workTime !== null && candidate.workTimes.length > 0) {
     const offered = WORK_TIME_OFFERS[facts.workTime];
     if (!offered.some((t) => candidate.workTimes.includes(t))) {
@@ -633,23 +917,27 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     }
   }
 
-  // Level. A senior role is Low unless the candidate's level is Senior.
+  // ---- level ----
+  // A senior role is Low unless the candidate's level is Senior.
   const senior = facts.level === "senior" || isSeniorTitle(facts.title);
   const seniorBlocked = senior && candidate.level !== "senior";
   if (seniorBlocked) {
     blockers.push(`Senior role – your level is ${LEVEL_LABEL[candidate.level]}`);
   }
 
-  // Experience. Years the posting states always win over its level label, so
-  // the same gap is never counted twice; a senior blocker already says it all.
+  // ---- experience ----
+  // Years the posting states always win over its level label, so the same gap
+  // is never counted twice; a senior blocker already says it all. Compared with
+  // the years in this kind of work when the candidate gave them.
   const required = facts.requiredYears;
+  const have = candidate.relevantYears ?? candidate.experienceYears;
   if (!seniorBlocked) {
-    if (required !== null && candidate.experienceYears !== null) {
-      const gap = Math.ceil(required - candidate.experienceYears);
-      const have = years(candidate.experienceYears);
-      if (gap >= 3) blockers.push(`${years(required)} of experience required – you have ${have}`);
-      else if (gap === 2) limitTo("fair", `Asks ${years(required)}, you have ${have}`);
-      else if (gap === 1) limitTo("good", `Asks ${years(required)}, you have ${have}`);
+    if (required !== null && have !== null) {
+      const gap = Math.ceil(required - have);
+      const haveText = `you have ${years(have)}${candidate.relevantYears !== null ? " in this field" : ""}`;
+      if (gap >= 3) blockers.push(`${years(required)} of experience required – ${haveText}`);
+      else if (gap === 2) limitTo("fair", `Asks ${years(required)}, ${haveText}`);
+      else if (gap === 1) limitTo("good", `Asks ${years(required)}, ${haveText}`);
     } else if (required === null && facts.level !== null && !senior) {
       // Only a level above theirs holds a job back; below it is fine.
       if (LEVEL_RANK[facts.level] > LEVEL_RANK[candidate.level]) {
@@ -658,9 +946,56 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     }
   }
 
-  // A spoken language can't be learned on the job. A missing degree or
-  // licence only counts like any other missing requirement: jobs are often
-  // given without the formal paper.
+  // ---- degree ----
+  // Only when the candidate stated theirs, and only a degree the posting makes
+  // mandatory: "Studium oder vergleichbare Qualifikation" never blocks.
+  const degree = facts.degreeRequired ?? null;
+  if (
+    candidate.degree !== null &&
+    degree !== null &&
+    !facts.degreeAlternative &&
+    DEGREE_RANK[degree] > DEGREE_RANK[candidate.degree]
+  ) {
+    blockers.push(
+      `${DEGREE_LABEL[degree]} required, no alternative – you have ${DEGREE_LABEL[candidate.degree].toLowerCase()}`,
+    );
+  }
+
+  // ---- spoken languages ----
+  // A language can't be learned on the job. Only what the code can read for
+  // sure counts here; the rest is left to step 3.
+  for (const mustHave of facts.mustHaves ?? []) {
+    if (mustHave.kind !== "language") continue;
+    const statuses = mustHave.anyOf.map((l) => languageStatus(l, candidate.languages));
+    if (statuses.every((st) => st === "missing")) {
+      blockers.push(`Missing language: ${mustHave.anyOf.join(" or ")}`);
+    }
+  }
+
+  // ---- skills the candidate says they don't have ----
+  // As a must-have it rules the job out; as a nice-to-have it doesn't matter.
+  for (const mustHave of facts.mustHaves ?? []) {
+    const lacking = lackingMustHave(mustHave, candidate.lackingSkills);
+    if (lacking) blockers.push(`Requires ${lacking} – on your list of skills you don't have`);
+  }
+
+  return { blockers, downgrades, ceiling, distanceKm, workLocation };
+}
+
+/**
+ * The tier for one posting: Low on any hard blocker, otherwise the lowest of
+ * the model's proposal, the checklist's tier and every cap that applies.
+ */
+export function computeChance(facts: PostingFacts, candidate: Candidate): ChanceVerdict {
+  const checked = checkBlockers(facts, candidate);
+  const { blockers, downgrades } = checked;
+  let ceiling = checked.ceiling;
+  const limitTo = (tier: Chance, reason: string) => {
+    ceiling = lowerChance(ceiling, tier);
+    downgrades.push(`${reason} – ${cap(tier)}`);
+  };
+
+  // A spoken language can't be learned on the job.
   for (const requirement of facts.requirements) {
     if (requirement.status === "missing" && requirement.kind === "language") {
       blockers.push(`Missing language: ${requirement.text}`);
@@ -670,6 +1005,15 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
   // The model only names a dealbreaker; it counts only if the candidate wrote any.
   if (facts.dealbreaker && candidate.hasDealbreakers) {
     blockers.push(`Dealbreaker: ${facts.dealbreaker}`);
+  }
+
+  // Every must-have met, or it isn't Very good.
+  const gaps = facts.requirements.filter((r) => r.status !== "met");
+  if (gaps.length > 0) {
+    limitTo(
+      "good",
+      `${gaps.length === 1 ? "A must-have is" : `${gaps.length} must-haves are`} not fully met`,
+    );
   }
 
   // The work itself. Job titles don't matter, the tasks do: a posting can list
@@ -687,7 +1031,15 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     limitTo("good", "Posting names few concrete requirements");
   }
 
-  const chance =
-    blockers.length > 0 ? "low" : lowerChance(checklistChance(facts.requirements), ceiling);
-  return { chance, blockers, downgrades, distanceKm, workLocation };
+  let chance = lowerChance(checklistChance(facts.requirements), ceiling);
+  // The model's own verdict can only lower the tier, never raise it.
+  if (facts.proposedChance) chance = lowerChance(chance, facts.proposedChance);
+  if (blockers.length > 0) chance = "low";
+  return {
+    chance,
+    blockers,
+    downgrades,
+    distanceKm: checked.distanceKm,
+    workLocation: checked.workLocation,
+  };
 }

@@ -22,7 +22,8 @@ export type CandidateProfile = Pick<
   | "level"
   | "dealbreakers"
   | "remote_ok"
-  | "office_ok"
+  | "hybrid_ok"
+  | "onsite_ok"
   | "excluded_employment_types"
   | "work_time_models"
 > & { work_locations: WorkLocation[] };
@@ -39,7 +40,8 @@ export const CANDIDATES: Record<CandidateId, CandidateProfile> = {
     level: "junior",
     dealbreakers: "Kundenakquise, Vertrieb",
     remote_ok: true,
-    office_ok: true,
+    hybrid_ok: true,
+    onsite_ok: true,
     work_locations: [
       { place: "Oldenburg", radius_km: 25 },
       { place: "Bremen", radius_km: 25 },
@@ -58,7 +60,8 @@ export const CANDIDATES: Record<CandidateId, CandidateProfile> = {
     level: "mid",
     dealbreakers: "Schichtarbeit, Kaltakquise",
     remote_ok: true,
-    office_ok: true,
+    hybrid_ok: true,
+    onsite_ok: true,
     work_locations: [{ place: "Hannover", radius_km: 20 }],
     excluded_employment_types: ["werkstudent", "praktikum", "ausbildung", "studium", "freelance"],
     work_time_models: ["teilzeit"],
@@ -753,7 +756,8 @@ export const CASES: EvalCase[] = [
       chance: "very_good",
       contract: "regular",
       workTime: "parttime",
-      years: 2,
+      // "Mehrjährige Berufserfahrung" reads as 3 since scoring version 13.
+      years: 3,
     },
   },
   {

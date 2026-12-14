@@ -14,7 +14,8 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "geo:build": "node scripts/build-places.mjs",
-    "eval": "tsx --env-file=.env.local eval/run.ts"
+    "eval": "tsx --env-file=.env.local eval/run.ts",
+    "eval:ratings": "tsx --env-file=.env.local scripts/eval-ratings.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

@@ -22,18 +22,27 @@ export const EXCLUDABLE_CONTRACTS = [
   "praktikum",
 ];
 export const WORK_TIME_MODELS = ["vollzeit", "teilzeit", "minijob"];
+/** Highest degree, lowest first; not stated (null) = degrees aren't checked. */
+export const DEGREE_OPTIONS = ["none", "ausbildung", "bachelor", "master"];
+/** Countries a remote job can be limited to — the ones the place data covers. */
+export const REMOTE_COUNTRIES = ["DE", "AT", "CH"];
 
 export type PreferencesInput = Omit<Preferences, "id" | "user_id" | "created_at" | "updated_at">;
 
 export const DEFAULT_PREFERENCES: PreferencesInput = {
   own_skills: "",
   basic_skills: "",
+  lacking_skills: "",
   spoken_languages: "",
   experience_years: null,
+  relevant_experience_years: null,
+  highest_degree: null,
   level: DEFAULT_LEVEL,
   dealbreakers: "",
   remote_ok: true,
-  office_ok: true,
+  hybrid_ok: true,
+  onsite_ok: true,
+  remote_country: null,
   work_locations: [],
   excluded_employment_types: [],
   work_time_models: [...WORK_TIME_MODELS],
@@ -77,6 +86,10 @@ function years(value: unknown): number | null {
 function options(value: unknown, allowed: string[]): string[] {
   if (!Array.isArray(value)) return [];
   return allowed.filter((option) => value.includes(option));
+}
+
+function optionOrNull(value: unknown, allowed: string[]): string | null {
+  return typeof value === "string" && allowed.includes(value) ? value : null;
 }
 
 function flag(value: unknown, fallback: boolean): boolean {
@@ -123,12 +136,17 @@ export function normalizePreferences(raw: unknown): PreferencesInput {
   return {
     own_skills: skills(body.own_skills),
     basic_skills: skills(body.basic_skills),
+    lacking_skills: skills(body.lacking_skills),
     spoken_languages: text(body.spoken_languages),
     experience_years: years(body.experience_years),
+    relevant_experience_years: years(body.relevant_experience_years),
+    highest_degree: optionOrNull(body.highest_degree, DEGREE_OPTIONS),
     level: level ?? DEFAULT_LEVEL,
     dealbreakers: text(body.dealbreakers),
     remote_ok: flag(body.remote_ok, true),
-    office_ok: flag(body.office_ok, true),
+    hybrid_ok: flag(body.hybrid_ok, true),
+    onsite_ok: flag(body.onsite_ok, true),
+    remote_country: optionOrNull(body.remote_country, REMOTE_COUNTRIES),
     work_locations: workLocations(body.work_locations),
     excluded_employment_types: options(body.excluded_employment_types, EXCLUDABLE_CONTRACTS),
     // Not sent at all: every working time, as for a new profile.

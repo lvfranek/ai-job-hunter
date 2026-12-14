@@ -1,30 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { toCandidate, type CandidatePreferences } from "@/lib/scoring-rules";
-import { chunk, condenseDescription, toChanceResult } from "./job-scorer";
+import {
+  chunk,
+  judgePosting,
+  matchedResult,
+  prepareDescription,
+  toPostingFacts,
+  type PostingMatch,
+  type PostingRead,
+} from "./job-scorer";
 
-describe("condenseDescription", () => {
-  it("returns a placeholder for null input", () => {
-    expect(condenseDescription(null)).toBe("(no description available)");
+describe("prepareDescription", () => {
+  it("returns a placeholder for no text", () => {
+    expect(prepareDescription(null)).toBe("(no description available)");
+    expect(prepareDescription("  ")).toBe("(no description available)");
   });
 
-  it("returns short text unchanged", () => {
-    expect(condenseDescription("Kurze Beschreibung")).toBe("Kurze Beschreibung");
+  it("keeps a long posting whole — requirements are often at the end", () => {
+    const long = `${"x".repeat(5000)}\nDein Profil: 3 Tage im Büro`;
+    expect(prepareDescription(long)).toBe(long);
   });
 
-  it("keeps workplace details from the cut-off part", () => {
-    const long = `${"x".repeat(3500)} Benefits: 2 Tage Home-Office pro Woche, Rest im Büro. ${"y".repeat(500)}`;
-    const result = condenseDescription(long);
-    expect(result).toContain("…[truncated]");
-    expect(result).toContain("Workplace details from the truncated part");
-    expect(result).toContain("2 Tage Home-Office pro Woche, Rest im Büro.");
-    expect(result.length).toBeLessThan(3000 + 1000);
-  });
-
-  it("truncates long text and marks it as shortened", () => {
-    const long = "x".repeat(4000);
-    const result = condenseDescription(long);
-    expect(result.endsWith("…[truncated]")).toBe(true);
-    expect(result.length).toBeLessThan(long.length);
+  it("cuts only a runaway posting, and says so", () => {
+    const result = prepareDescription("x".repeat(20_000));
+    expect(result.endsWith("…[cut]")).toBe(true);
+    expect(result.length).toBeLessThan(13_000);
   });
 });
 
@@ -36,160 +36,247 @@ describe("chunk", () => {
   it("returns an empty array for empty input", () => {
     expect(chunk([], 3)).toEqual([]);
   });
-
-  it("returns a single chunk when size exceeds the item count", () => {
-    expect(chunk([1, 2], 10)).toEqual([[1, 2]]);
-  });
 });
 
-describe("toChanceResult", () => {
-  const prefs: CandidatePreferences = {
-    remote_ok: true,
-    office_ok: false,
-    excluded_employment_types: [],
-    work_time_models: [],
-    experience_years: 1,
-    level: "junior",
-    dealbreakers: "",
-    own_skills: "React, TypeScript, CSS",
-    basic_skills: "",
-    spoken_languages: "",
-  };
-  const job = {
-    id: "1",
-    title: "Frontend Developer",
-    description: `Wir arbeiten 100% remote. ${"x".repeat(1000)}`,
-  };
-  const entry = {
-    job_id: "1",
-    requirements: [
-      { text: "React", kind: "skill", status: "met", evidence: "React" },
-      { text: "TypeScript", kind: "skill", status: "met", evidence: "TypeScript" },
-      { text: "CSS", kind: "skill", status: "met", evidence: "CSS" },
-    ],
-    required_years: null,
-    posting_level: "junior",
-    task_fit: "same",
-    work_arrangement: "remote",
-    contract_form: "regular",
-    work_time: "fulltime",
-    dealbreaker: null,
-    reasoning: "  React and TypeScript fit.  ",
-  };
+const prefs: CandidatePreferences = {
+  remote_ok: true,
+  hybrid_ok: false,
+  onsite_ok: false,
+  excluded_employment_types: [],
+  work_time_models: [],
+  experience_years: 1,
+  level: "junior",
+  dealbreakers: "",
+  own_skills: "React, TypeScript, CSS",
+  basic_skills: "",
+  spoken_languages: "Deutsch Muttersprache",
+};
 
-  it("decides the tier in code from the checklist", () => {
-    expect(toChanceResult(entry, job, toCandidate(prefs))).toEqual({
-      job_id: "1",
-      chance: "very_good",
-      requirements: entry.requirements.map((r) => ({ ...r, core: false, specific: true })),
-      downgrades: [],
-      distance_km: null,
-      work_location: "Remote",
-      work_arrangement: "remote",
-      blocker: null,
-      reasoning: "React and TypeScript fit.",
-    });
+const job = {
+  id: "1",
+  title: "Frontend Developer",
+  description: `Wir arbeiten 100% remote. ${"x".repeat(1000)}`,
+  location: null,
+  postal_code: null,
+  country_code: null,
+  latitude: null,
+  longitude: null,
+};
+
+const read: PostingRead = {
+  job_id: "1",
+  role_summary: "Builds web frontends with React",
+  tasks: ["Build UI components"],
+  must_have: [
+    { any_of: ["React"], kind: "skill" },
+    { any_of: ["TypeScript"], kind: "skill" },
+    { any_of: ["CSS"], kind: "skill" },
+  ],
+  nice_to_have: ["Kubernetes"],
+  min_years: null,
+  seniority: "junior",
+  degree_required: "none",
+  degree_alternative: false,
+  work_model: "remote",
+  remote_certain: true,
+  office_days_per_week: null,
+  work_model_quote: "100% remote",
+  remote_countries: [],
+  residence_required_in: [],
+  work_locations: [],
+  contract_form: "regular",
+  work_time: "fulltime",
+};
+
+const match: PostingMatch = {
+  job_id: "1",
+  requirements: [
+    { index: 1, status: "met", evidence: "React", specific: true, core: true },
+    { index: 2, status: "met", evidence: "TypeScript", specific: true, core: true },
+    { index: 3, status: "met", evidence: "CSS", specific: true, core: false },
+  ],
+  task_fit: "same",
+  main_activity: "building web frontends",
+  dealbreakers: [],
+  biggest_gap: "Only three years of CSS",
+  chance: "very_good",
+  reasoning: "  React and TypeScript fit.  ",
+};
+
+const judge = (
+  r: Partial<PostingRead> = {},
+  m: Partial<PostingMatch> = {},
+  p: Partial<CandidatePreferences> = {},
+) => judgePosting(job, { ...read, ...r }, { ...match, ...m }, toCandidate({ ...prefs, ...p }))!;
+
+describe("judgePosting", () => {
+  it("rates a fully met posting Very good and names the biggest gap", () => {
+    const out = judge();
+    expect(out.chance).toBe("very_good");
+    expect(out.requirements.map((r) => r.status)).toEqual(["met", "met", "met"]);
+    expect(out.reasoning).toBe("React and TypeScript fit. Biggest gap: Only three years of CSS.");
+    expect(out.work_location).toBe("Remote");
+    expect(out.blocker).toBeNull();
+  });
+
+  it("never lets the model raise the tier, only lower it", () => {
+    expect(judge({}, { chance: "fair" }).chance).toBe("fair");
+    const missing = judge(
+      {},
+      {
+        requirements: [
+          ...match.requirements.slice(0, 2),
+          { index: 3, status: "missing", evidence: null, specific: true, core: false },
+        ],
+      },
+    );
+    expect(missing.chance).toBe("good");
+    expect(missing.downgrades).toContain("A must-have is not fully met – at most Good");
   });
 
   it("doesn't believe a skill the profile doesn't show", () => {
-    const out = toChanceResult(
+    const out = judge(
+      { must_have: [...read.must_have, { any_of: ["Kubernetes"], kind: "skill" }] },
       {
-        ...entry,
         requirements: [
-          ...entry.requirements,
-          { text: "Kubernetes", kind: "skill", status: "met", evidence: "Kubernetes" },
-          { text: "Power BI", kind: "skill", status: "met", evidence: null },
+          ...match.requirements,
+          { index: 4, status: "met", evidence: "Kubernetes", specific: true, core: false },
         ],
       },
-      job,
-      toCandidate(prefs),
     );
-    expect(out.requirements.slice(3).map((r) => r.status)).toEqual(["missing", "missing"]);
-    // 3 of 5 must-haves are real: no longer a Very good on the strength of invented skills.
+    expect(out.requirements[3].status).toBe("missing");
     expect(out.chance).toBe("good");
   });
 
-  it("doesn't believe remote when the posting never says it", () => {
-    const out = toChanceResult(
-      entry,
-      { ...job, description: "x".repeat(1000) },
-      toCandidate(prefs),
-    );
-    expect(out.work_arrangement).toBeNull();
-    expect(out.chance).toBe("low");
-    expect(out.blocker).toBe("Not clearly remote – the posting never says it's remote");
+  it("counts a must-have the model skipped as missing", () => {
+    const out = judge({}, { requirements: match.requirements.slice(0, 2) });
+    expect(out.requirements[2].status).toBe("missing");
   });
 
-  it("reads a board location of Home Office as remote, never as a place", () => {
-    const out = toChanceResult(
-      { ...entry, work_arrangement: "unknown" },
-      { ...job, description: "x".repeat(1000), location: "Home Office" },
-      toCandidate({ ...prefs, office_ok: true }, [
-        { label: "Hamburg", points: [[53.55, 9.99]], radiusKm: 10 },
-      ]),
-    );
-    expect(out.work_arrangement).toBe("remote");
-    expect(out.distance_km).toBeNull();
-    expect(out.blocker).toBeNull();
-    expect(out.work_location).toBe("Remote");
-  });
-
-  it("lets the posting overrule a Home Office location", () => {
-    const out = toChanceResult(
-      { ...entry, work_arrangement: "unknown" },
-      { ...job, description: `3 Tage im Büro. ${"x".repeat(1000)}`, location: "Home Office" },
-      toCandidate(prefs),
-    );
-    expect(out.work_arrangement).toBe("hybrid");
-  });
-
-  it("names where the job is even without a distance", () => {
-    const candidate = toCandidate(prefs);
-    const located = toChanceResult(
-      { ...entry, work_locations: ["Hamburg"] },
+  it("rules a job out without step 3 and shows what the code checked", () => {
+    const out = judgePosting(
       job,
-      candidate,
-      () => [{ label: "Hamburg", points: [[53.55, 9.99]] }],
+      { ...read, must_have: [...read.must_have, { any_of: ["French C1"], kind: "language" }] },
+      null,
+      toCandidate(prefs),
+    )!;
+    expect(out.chance).toBe("low");
+    expect(out.blocker).toBe("Missing language: French C1");
+    expect(out.requirements).toEqual([
+      { text: "French C1", kind: "language", status: "missing", specific: false },
+    ]);
+    expect(out.reasoning).toBe(
+      "Builds web frontends with React. Biggest gap: Missing language: French C1.",
     );
-    expect(located.work_location).toBe("Hamburg");
-    expect(located.distance_km).toBeNull();
-    // The model's own words when the place data doesn't know the city.
-    expect(
-      toChanceResult({ ...entry, work_locations: ["Amsterdam"] }, job, candidate).work_location,
-    ).toBe("Amsterdam");
-    expect(toChanceResult(entry, job, candidate).work_location).toBe("Remote");
   });
 
-  const hybridJob = { ...job, description: `2 Tage pro Woche im Büro. ${"x".repeat(1000)}` };
+  it("needs step 3 when nothing rules the job out", () => {
+    expect(judgePosting(job, read, null, toCandidate(prefs))).toBeNull();
+  });
 
-  it("hands the model's cities to locate and measures the distance", () => {
+  it("blocks a must-have from the don't-have list, never a nice-to-have", () => {
+    const out = judge(
+      { must_have: [...read.must_have, { any_of: ["Kubernetes"], kind: "skill" }] },
+      {},
+      { lacking_skills: "Kubernetes, SAP" },
+    );
+    expect(out.blocker).toBe("Requires Kubernetes – on your list of skills you don't have");
+    // Kubernetes as a nice-to-have (the default read) is fine.
+    expect(judge({}, {}, { lacking_skills: "Kubernetes" }).chance).toBe("very_good");
+  });
+
+  it("only blocks a must-have with alternatives when every one is lacking", () => {
+    const javaOrKotlin = { must_have: [{ any_of: ["Java", "Kotlin"], kind: "skill" as const }] };
+    expect(judge(javaOrKotlin, {}, { lacking_skills: "Java" }).blocker).toBeNull();
+    expect(judge(javaOrKotlin, {}, { lacking_skills: "Java, Kotlin" }).blocker).toBe(
+      "Requires Java or Kotlin – on your list of skills you don't have",
+    );
+  });
+
+  it("names the candidate's own dealbreaker item the model says applies", () => {
+    const own = { dealbreakers: "Kaltakquise, Schichtarbeit" };
+    const yes = [
+      { index: 1, applies: false },
+      { index: 2, applies: true },
+    ];
+    expect(judge({}, { dealbreakers: yes }, own).blocker).toBe("Dealbreaker: Schichtarbeit");
+    expect(judge({}, { dealbreakers: [{ index: 1, applies: false }] }, own).blocker).toBeNull();
+    // An item that doesn't exist is ignored.
+    expect(judge({}, { dealbreakers: [{ index: 5, applies: true }] }, own).blocker).toBeNull();
+  });
+});
+
+describe("toPostingFacts — the work model", () => {
+  it("makes remote with office days hybrid", () => {
+    expect(
+      toPostingFacts({ ...read, work_model: "remote", office_days_per_week: 2 }, job).arrangement,
+    ).toBe("hybrid");
+  });
+
+  it("reads a board location of Home Office as remote, not certain, when the text says nothing", () => {
+    const facts = toPostingFacts(
+      { ...read, work_model: "unknown" },
+      { ...job, location: "Home Office" },
+    );
+    expect(facts.arrangement).toBe("remote");
+    expect(facts.remoteCertain).toBe(false);
+  });
+
+  it("lets the text overrule a Home Office location", () => {
+    expect(
+      toPostingFacts(
+        { ...read, work_model: "hybrid", work_model_quote: "2 Tage im Büro" },
+        { ...job, location: "Home Office" },
+      ).arrangement,
+    ).toBe("hybrid");
+  });
+
+  it("hands the model's cities to locate", () => {
     const seen: string[][] = [];
-    const out = toChanceResult(
-      { ...entry, work_arrangement: "hybrid", work_locations: ["München"] },
-      hybridJob,
-      toCandidate({ ...prefs, office_ok: true }, [
-        { label: "Hamburg", points: [[53.55, 9.99]], radiusKm: 10 },
-      ]),
+    const facts = toPostingFacts(
+      { ...read, work_model: "hybrid", work_locations: ["München"] },
+      job,
       (cities) => {
         seen.push(cities);
         return [{ label: "München", points: [[48.14, 11.58]] }];
       },
     );
     expect(seen).toEqual([["München"]]);
-    expect(out.chance).toBe("low");
-    expect(out.distance_km).toBe(612);
-    expect(out.work_location).toBe("München");
+    expect(facts.places[0].label).toBe("München");
+  });
+});
+
+describe("matchedResult — where the job is", () => {
+  const candidate = toCandidate({ ...prefs, hybrid_ok: true, onsite_ok: true }, [
+    { label: "Hamburg", points: [[53.55, 9.99]], radiusKm: 10 },
+  ]);
+
+  it("measures a hybrid job and rules it out when too far", () => {
+    const out = judgePosting(
+      job,
+      { ...read, work_model: "hybrid", office_days_per_week: 2 },
+      match,
+      candidate,
+    );
+    // No place data given: nothing to measure, so not ruled out.
+    expect(out?.chance).toBe("very_good");
+    const facts = {
+      ...toPostingFacts({ ...read, work_model: "hybrid", work_model_quote: "2 Tage im Büro" }, job),
+      places: [{ label: "München", points: [[48.14, 11.58]] as [number, number][] }],
+    };
+    const far = matchedResult(job, facts, match, candidate);
+    expect(far.chance).toBe("low");
+    expect(far.distance_km).toBe(612);
+    expect(far.work_location).toBe("München");
   });
 
-  it("names every broken rule as the blocker", () => {
-    const out = toChanceResult(
-      { ...entry, work_arrangement: "hybrid", required_years: 5 },
-      hybridJob,
-      toCandidate(prefs),
-    );
-    expect(out.chance).toBe("low");
-    expect(out.blocker).toBe(
-      "Hybrid with office days – you only want 100% remote; 5 years of experience required – you have 1 year",
-    );
+  it("never measures a remote job, wherever the company is", () => {
+    const facts = {
+      ...toPostingFacts(read, job),
+      places: [{ label: "München", points: [[48.14, 11.58]] as [number, number][] }],
+    };
+    const out = matchedResult(job, facts, match, candidate);
+    expect(out.chance).toBe("very_good");
+    expect(out.distance_km).toBeNull();
   });
 });

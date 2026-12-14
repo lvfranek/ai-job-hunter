@@ -20,19 +20,30 @@ letter for the ones you like. Works for any profession, not just software.
 
 ## How Scoring Works
 
-Asked for a score, an LLM gives a different number every run. So here the model decides
-nothing: it only reads the posting and fills in a checklist. Code makes the call.
+Asked for a score in one go, an LLM is too optimistic: it lists what matches and skips the
+gaps. So scoring runs in three steps, and everything that can rule a job out is decided by code.
 
 ```mermaid
 flowchart LR
-    A[Job posting] --> B[LLM reads the facts<br/>and checks each must-have]
-    B --> C[Code verifies every<br/>quoted proof]
-    C --> D[Fixed rules: location,<br/>contract, level, years]
-    D --> E[Low / Fair / Good / Very good]
+    A[Job posting] --> B[1. LLM reads the whole posting:<br/>must-haves, nice-to-haves, years,<br/>degree, work model, countries]
+    B --> C[2. Code checks the facts<br/>against your preferences]
+    C -->|anything rules it out| L[Low, with the reason]
+    C -->|nothing does| D[3. LLM compares the must-haves<br/>with your profile, proposes a tier]
+    D --> E[Code verifies every quoted proof<br/>and caps the tier]
+    E --> F[Low / Fair / Good / Very good<br/>+ your biggest gap]
 ```
 
-If the model says you know Kubernetes, it has to quote the line in your profile that proves it.
-Code checks that quote word for word, so an invented skill counts as missing.
+- **Step 1** never sees your profile, and its answer is stored per job: changing your preferences
+  re-checks the facts without reading every posting again. The posting's text wins over its label:
+  "Homeoffice möglich" without office days counts as remote (marked as not certain); fixed office
+  days make it hybrid.
+- **Step 2** is plain code: work model (remote / hybrid / on-site), the cities you'd commute to
+  (never for remote jobs), remote jobs limited to another country, contract form, working time,
+  senior roles, required years, a mandatory degree, skills on your "don't have" list, languages.
+- **Step 3** only runs for jobs nothing ruled out. If the model says you know Kubernetes, it has
+  to quote the line in your profile that proves it; code checks that quote word for word. Very
+  good needs every must-have met; any gap caps the job at Good. The model's tier can only lower
+  the result, never raise it.
 
 ## Evaluation
 
@@ -48,8 +59,8 @@ What it found and how it works: [eval/README.md](eval/README.md).
 ## Features
 
 - **One scan, five boards** — Indeed, LinkedIn, Xing, Stepstone and the Arbeitsagentur.
-- **Chance tiers** — every job gets Low, Fair, Good or Very good, with the reasons on the card.
-- **Work locations** — remote, or the cities you'd commute to, each with its own radius.
+- **Chance tiers** — every job gets Low, Fair, Good or Very good, with the reasons and your biggest gap on the card.
+- **Work model** — remote, hybrid and on-site each on or off; commute cities with their own radius, and the country you work from for remote jobs.
 - **Cover letters** — one click writes a German or English letter, checked for invented claims, as a Word file.
 - **CV import** — fills in your skills and contact details from a CV. The file isn't stored.
 - **Application tracker** — every application in one list, added from the dashboard, by hand or from CSV.
@@ -118,7 +129,17 @@ scoring.
 ```bash
 npm test       # unit tests: tier rules, parsers, filters, CSV import, …
 npm run eval   # the eval above, with the real model (~3 cents)
+
+# Your own ratings: compare the app's tiers with how you rated jobs by hand.
+npm run eval:ratings -- ~/ratings.json          # tiers stored in the database
+npm run eval:ratings -- ~/ratings.json --live   # score those jobs again now, saves nothing
 ```
+
+The ratings file maps a job id to your verdict,
+`{ "<jobs.id>": { "urteil": "bewerben" | "vielleicht" | "nein", "grund": "..." } }`. It is
+personal data: keep it outside the repo (the script refuses a file inside it) and never commit
+it. The script prints a confusion matrix, the share of "nein" among Very good and Good, and the
+share of "bewerben"/"vielleicht" among Low.
 
 Unit tests, lint, typecheck and build run in CI on every push.
 

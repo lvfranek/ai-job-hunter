@@ -22,7 +22,9 @@ import type { Chance } from "@/lib/chance";
 import {
   DEFAULT_LEVEL,
   DEFAULT_PREFERENCES,
+  DEGREE_OPTIONS,
   LEVELS,
+  REMOTE_COUNTRIES,
   toChips,
   WORK_TIME_MODELS,
 } from "@/lib/preferences";
@@ -32,12 +34,17 @@ import { useDirtyGuard } from "@/lib/unsaved-changes";
 interface PreferencesForm {
   own_skills: string[];
   basic_skills: string[];
+  lacking_skills: string[];
   spoken_languages: string;
   experience_years: string;
+  relevant_experience_years: string;
+  highest_degree: string;
   level: string;
   dealbreakers: string;
   remote_ok: boolean;
-  office_ok: boolean;
+  hybrid_ok: boolean;
+  onsite_ok: boolean;
+  remote_country: string;
   work_locations: LocationRow[];
   excluded_employment_types: string[];
   work_time_models: string[];
@@ -47,9 +54,66 @@ const DEFAULTS: PreferencesForm = {
   ...DEFAULT_PREFERENCES,
   own_skills: [],
   basic_skills: [],
+  lacking_skills: [],
   experience_years: "",
+  relevant_experience_years: "",
+  highest_degree: "",
+  remote_country: "",
   work_locations: [],
 };
+
+// "" = not stated: degrees, or the country of remote jobs, aren't checked.
+const DEGREE_LABELS: [string, string][] = [
+  ["", "Not stated"],
+  ["none", "None"],
+  ["ausbildung", "Vocational"],
+  ["bachelor", "Bachelor"],
+  ["master", "Master"],
+];
+
+const COUNTRY_LABELS: [string, string][] = [
+  ["", "Any"],
+  ["DE", "Germany"],
+  ["AT", "Austria"],
+  ["CH", "Switzerland"],
+];
+
+/** A row of buttons, one pressed — like the level picker. */
+function Segmented({
+  options,
+  value,
+  onChange,
+  label,
+}: {
+  options: [string, string][];
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="inline-flex flex-wrap gap-0.5 rounded-xl bg-surface-hover p-[3px]"
+    >
+      {options.map(([option, text]) => (
+        <button
+          key={option || "unset"}
+          type="button"
+          aria-pressed={value === option}
+          onClick={() => onChange(option)}
+          className={`h-7.5 rounded-[9px] px-3 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-black/60 ${
+            value === option
+              ? "bg-surface font-medium text-text"
+              : "text-text-muted hover:text-text"
+          }`}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const LEVEL_LABELS: Record<string, string> = {
   junior: "Junior",
@@ -110,12 +174,21 @@ function toForm(data: Record<string, unknown>): PreferencesForm {
   return {
     own_skills: toChips(text(data.own_skills)),
     basic_skills: toChips(text(data.basic_skills)),
+    lacking_skills: toChips(text(data.lacking_skills)),
     spoken_languages: text(data.spoken_languages),
     experience_years: yearsText(data.experience_years),
+    relevant_experience_years: yearsText(data.relevant_experience_years),
+    highest_degree: DEGREE_OPTIONS.includes(text(data.highest_degree))
+      ? text(data.highest_degree)
+      : "",
     level: LEVELS.includes(text(data.level)) ? text(data.level) : DEFAULT_LEVEL,
     dealbreakers: text(data.dealbreakers),
     remote_ok: data.remote_ok !== false,
-    office_ok: data.office_ok !== false,
+    hybrid_ok: data.hybrid_ok !== false,
+    onsite_ok: data.onsite_ok !== false,
+    remote_country: REMOTE_COUNTRIES.includes(text(data.remote_country))
+      ? text(data.remote_country)
+      : "",
     work_locations: locationRows(data.work_locations),
     excluded_employment_types: list(data.excluded_employment_types),
     // A new profile accepts every working time.
@@ -160,13 +233,25 @@ function HowRatingsWork() {
     };
   }, [open]);
 
+  const steps = [
+    "The AI reads the whole posting on its own: what's required and what's only nice to have, years, degree, and whether it's remote, hybrid or on-site. The posting's text counts, not its label.",
+    "Your settings are checked against that. Anything that rules the job out makes it Low right away.",
+    "Only then does the AI compare the required skills with your profile and pick a rating. The rules can only lower it, and every rating names your biggest gap.",
+  ];
+
   const tiers: [Chance, string][] = [
-    ["very_good", "You meet every must-have and nothing holds it back."],
-    ["good", "Most must-haves met, or one small gap, like a year less experience."],
-    ["fair", "Clear gaps, but still possible."],
+    [
+      "very_good",
+      "You meet every must-have, it's your kind of work, and it asks at most a little more experience than you have.",
+    ],
+    [
+      "good",
+      "Your kind of work, with one gap: a must-have missing or only partly there, a year less experience, or remote not certain.",
+    ],
+    ["fair", "Several gaps, or neighbouring work. Still possible."],
     [
       "low",
-      "A hard blocker: too far away, a dealbreaker, a contract form or working time you don't accept, a language you don't speak well enough. Or most must-haves missing.",
+      "Ruled out: a work model or place you don't accept, remote only from another country, a contract form or working time you don't accept, a senior role, far too few years, a required degree you don't have, a skill on your \"don't have\" list, a language, a dealbreaker. Or most must-haves missing.",
     ],
   ];
 
@@ -189,7 +274,12 @@ function HowRatingsWork() {
           aria-label="How ratings work"
           className="absolute top-full right-0 z-40 mt-2 w-[min(390px,calc(100vw-2rem))] rounded-2xl border border-border bg-surface p-4"
         >
-          <h2 className="mb-3 text-[13px] font-semibold text-text">How each job is rated</h2>
+          <h2 className="mb-2 text-[13px] font-semibold text-text">How each job is rated</h2>
+          <ol className="mb-3.5 list-decimal space-y-1.5 pl-4 text-[12.5px] leading-relaxed text-text">
+            {steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
           <ul className="space-y-2.5">
             {tiers.map(([chance, meaning]) => (
               <li
@@ -204,8 +294,8 @@ function HowRatingsWork() {
             ))}
           </ul>
           <p className="mt-3.5 border-t border-border pt-3 text-[12px] text-text-muted">
-            Saving this page marks every rating as outdated. Rescore from the dashboard whenever you
-            like.
+            Nice-to-haves never count against you. Saving this page marks every rating as outdated.
+            Rescore from the dashboard whenever you like.
           </p>
         </div>
       )}
@@ -344,8 +434,12 @@ export default function PreferencesPage() {
     if (!form.experience_years.trim())
       return setError("Add your years of work experience (0 is fine)");
     if (!isYears(form.experience_years)) return setError("Years must be a number, e.g. 1 or 1.5");
-    if (!form.remote_ok && !form.office_ok)
-      return setError("Turn on remote jobs, office jobs or both — otherwise every job is Low");
+    if (!isYears(form.relevant_experience_years))
+      return setError("Years must be a number, e.g. 1 or 1.5");
+    if (!form.remote_ok && !form.hybrid_ok && !form.onsite_ok)
+      return setError(
+        "Turn on at least one of remote, hybrid or on-site — otherwise every job is Low",
+      );
     if (form.work_time_models.length === 0) return setError("Pick at least one working time");
 
     setSaving(true);
@@ -356,6 +450,9 @@ export default function PreferencesPage() {
         body: JSON.stringify({
           ...form,
           experience_years: form.experience_years.replace(",", "."),
+          relevant_experience_years: form.relevant_experience_years.replace(",", "."),
+          highest_degree: form.highest_degree || null,
+          remote_country: form.remote_country || null,
           work_locations: form.work_locations
             .filter((row) => row.place.trim())
             .map((row) => ({ place: row.place, radius_km: row.radius })),
@@ -420,11 +517,25 @@ export default function PreferencesPage() {
               />
             </Field>
 
+            <Field
+              label="Don't have"
+              htmlFor="prefs-lacking"
+              info="Tools or skills you know you don't have. A job that requires one is rated Low. If it's only nice to have, it doesn't matter."
+            >
+              <ChipInput
+                id="prefs-lacking"
+                values={form.lacking_skills}
+                onChange={(values) => set("lacking_skills", values)}
+                placeholder="e.g. Kubernetes, SAP, C#… then press Enter"
+                soft
+              />
+            </Field>
+
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               <Field
                 label="Years of work experience"
                 htmlFor="prefs-experience-years"
-                info="Professional experience in total; a working-student job counts. One year short of what a job asks caps it at Good, two at Fair, three or more makes it Low."
+                info="Professional experience in total; a working-student job counts. One year short of what a job asks caps it at Good, two at Fair, three or more makes it Low. “Several years” counts as 3."
               >
                 <div className="flex items-center gap-2">
                   <input
@@ -433,6 +544,24 @@ export default function PreferencesPage() {
                     value={form.experience_years}
                     onChange={(e) => set("experience_years", e.target.value)}
                     placeholder="e.g. 2"
+                    className={`${textInputClass} max-w-20 text-right tabular-nums`}
+                  />
+                  <span className="text-[13px] text-text-muted">years</span>
+                </div>
+              </Field>
+
+              <Field
+                label="Years in the work you're looking for"
+                htmlFor="prefs-relevant-years"
+                info="Only experience in the kind of job you're applying for. Leave empty to use your total. A job's required years are compared with this."
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    id="prefs-relevant-years"
+                    inputMode="decimal"
+                    value={form.relevant_experience_years}
+                    onChange={(e) => set("relevant_experience_years", e.target.value)}
+                    placeholder="same"
                     className={`${textInputClass} max-w-20 text-right tabular-nums`}
                   />
                   <span className="text-[13px] text-text-muted">years</span>
@@ -452,6 +581,18 @@ export default function PreferencesPage() {
                   className={textInputClass}
                 />
               </Field>
+
+              <FieldGroup
+                legend="Highest degree"
+                info="A job that requires a higher degree with no alternative is rated Low. “Degree or comparable experience” never counts against you. Not stated: degrees aren't checked."
+              >
+                <Segmented
+                  label="Highest degree"
+                  options={DEGREE_LABELS}
+                  value={form.highest_degree}
+                  onChange={(value) => set("highest_degree", value)}
+                />
+              </FieldGroup>
             </div>
 
             <FieldGroup
@@ -508,20 +649,43 @@ export default function PreferencesPage() {
             <Switch checked={form.remote_ok} onChange={(on) => set("remote_ok", on)}>
               Fully remote jobs are fine
               <InfoTip label="About remote jobs">
-                Remote jobs count wherever the company is based. Off: they&apos;re rated Low.
+                Remote jobs count wherever the company is based; your cities below never apply to
+                them. &quot;Home office possible&quot; without fixed office days counts as remote,
+                marked as not certain. Off: they&apos;re rated Low.
               </InfoTip>
             </Switch>
-            <Switch checked={form.office_ok} onChange={(on) => set("office_ok", on)}>
-              Office jobs (hybrid / on-site) are fine
-              <InfoTip label="About office jobs">
-                Jobs with office days. Off: they&apos;re rated Low, so only remote jobs count.
+            <Switch checked={form.hybrid_ok} onChange={(on) => set("hybrid_ok", on)}>
+              Hybrid jobs (fixed office days) are fine
+              <InfoTip label="About hybrid jobs">
+                Jobs with regular days in the office, within your cities below. Off: they&apos;re
+                rated Low.
+              </InfoTip>
+            </Switch>
+            <Switch checked={form.onsite_ok} onChange={(on) => set("onsite_ok", on)}>
+              Fully on-site jobs are fine
+              <InfoTip label="About on-site jobs">
+                Jobs without home office, within your cities below. Off: they&apos;re rated Low.
               </InfoTip>
             </Switch>
 
-            {form.office_ok && (
+            {form.remote_ok && (
+              <FieldGroup
+                legend="Country you work from"
+                info="Remote jobs only open to people in another country (e.g. “remote within Austria”) are rated Low. Any: not checked."
+              >
+                <Segmented
+                  label="Country you work from"
+                  options={COUNTRY_LABELS}
+                  value={form.remote_country}
+                  onChange={(value) => set("remote_country", value)}
+                />
+              </FieldGroup>
+            )}
+
+            {(form.hybrid_ok || form.onsite_ok) && (
               <FieldGroup
                 legend="Cities you'd commute to"
-                info="For hybrid and on-site jobs: anywhere in the city plus this distance around it, as the crow flies. Further away is rated Low. Add none to accept any place."
+                info="Only for hybrid and on-site jobs, never for remote ones: anywhere in the city plus this distance around it, as the crow flies. Further away is rated Low. Add none to accept any place."
               >
                 <WorkLocationsField
                   rows={form.work_locations}

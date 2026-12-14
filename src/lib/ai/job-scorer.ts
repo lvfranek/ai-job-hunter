@@ -1,26 +1,55 @@
 import { z } from "zod";
-import { REQUIREMENT_KINDS, REQUIREMENT_STATUSES } from "@/lib/chance";
-import { generateJson, type GenerateOptions } from "@/lib/openrouter";
+import { CHANCES, REQUIREMENT_KINDS, REQUIREMENT_STATUSES, type Requirement } from "@/lib/chance";
+import { generateJson, SCORING_MODEL, type GenerateOptions } from "@/lib/openrouter";
+import { runWithConcurrency } from "@/lib/pipeline/concurrency";
 import { normalizeBlockText } from "@/lib/text-format";
 import {
+  namesOfficePresence,
+  onlyHomeOfficePossible,
+  applyLackingSkills,
   ARRANGEMENTS,
+  checkBlockers,
   computeChance,
-  confirmRemote,
+  dealbreakerItems,
   CONTRACT_FORMS,
+  DEGREES,
   LEVELS,
-  readPostingFacts,
+  normalizeRequirements,
   TASK_FITS,
   toCandidate,
   WORK_TIMES,
   type Candidate,
   type ChanceResult,
+  lackingMustHave,
+  languageStatus,
+  type MustHave,
+  type PostingFacts,
+  spokenLanguages,
   verifyRequirements,
+  type WorkArrangement,
 } from "@/lib/scoring-rules";
 import type { Home, PlacePoints } from "@/lib/geo/distance";
-import { isRemoteLocation, resolveJobPlaces, type PlaceIndex } from "@/lib/geo/places";
+import {
+  isRemoteLocation,
+  resolveCities,
+  resolveJobPlaces,
+  type PlaceIndex,
+} from "@/lib/geo/places";
 import type { DbJob, Preferences } from "@/lib/types";
 
 export type { ChanceResult } from "@/lib/scoring-rules";
+
+// Scoring runs in three steps:
+//   1. READ (model): each posting is read on its own, in full, without the
+//      candidate's profile — must-haves and nice-to-haves, years, degree,
+//      work model, where remote work is allowed … The posting's text wins over
+//      any label. The answer is kept per job (jobs.facts), so a change of
+//      preferences doesn't read every posting again.
+//   2. RULE OUT (code, scoring-rules.ts): the facts against the preferences.
+//      Anything that rules the job out makes it Low — no further AI call.
+//   3. MATCH (model): only for jobs nothing rules out — the must-haves against
+//      the profile, the work against what the candidate has done, and a tier.
+//      Code checks the quotes and caps the tier; it can only ever go down.
 
 /** Place data and the candidate's resolved cities, for the distance rule. */
 export interface ScoringGeo {
@@ -28,51 +57,294 @@ export interface ScoringGeo {
   homes: Home[];
 }
 
-// German job postings run 4-12k characters, most of it benefits boilerplate,
-// legal text and company blurb after the actual requirements. Sending them whole
-// put ~50k tokens in every request, which is what made runs slow enough to trip
-// the 90s client timeout and lose a whole chunk at a time.
-const MAX_DESCRIPTION_CHARS = 3000;
+/**
+ * Version of step 1 — the reading prompt and its answer. A job whose stored
+ * facts are from another version is read again; bump it when the prompt or
+ * the answer's shape changes.
+ */
+export const FACTS_VERSION = 1;
 
-// Where the work happens is usually stated in the benefits block at the very
-// end — exactly the part the cut drops. Without it the model reads most long
-// postings as "unknown" workplace and the remote rule never fires (225 of 351
-// stored postings were longer than the cut). So the sentences around these
-// words survive the cut.
-const WORKPLACE_PATTERN =
-  /home.?office|remote|hybrid|mobile?s?\s+(?:arbeiten|working|office)|work(?:ing)?\s+from\s+home|vor ort|on-?site|in[- ]office|office[- ]?(?:tage|days)|präsenz|büro|campus/gi;
-const WORKPLACE_CONTEXT_CHARS = 120;
-const MAX_WORKPLACE_CHARS = 800;
+// The whole posting is read: requirements and the workplace are often at the
+// very end, after the company blurb. Only a runaway posting is cut.
+const MAX_DESCRIPTION_CHARS = 12_000;
 
-function workplaceSnippets(text: string): string {
-  const windows: Array<[number, number]> = [];
-  for (const match of text.matchAll(WORKPLACE_PATTERN)) {
-    const start = Math.max(0, match.index - WORKPLACE_CONTEXT_CHARS);
-    const end = Math.min(text.length, match.index + match[0].length + WORKPLACE_CONTEXT_CHARS);
-    const last = windows[windows.length - 1];
-    if (last && start <= last[1]) last[1] = end;
-    else windows.push([start, end]);
+export function prepareDescription(text: string | null): string {
+  if (!text?.trim()) return "(no description available)";
+  const clean = normalizeBlockText(text);
+  return clean.length <= MAX_DESCRIPTION_CHARS
+    ? clean
+    : `${clean.slice(0, MAX_DESCRIPTION_CHARS)} …[cut]`;
+}
+
+// ---- step 1: reading the posting ----------------------------------------------
+
+const MustHaveAnswer = z.object({
+  any_of: z.array(z.string()),
+  kind: z.enum(REQUIREMENT_KINDS),
+});
+
+const PostingRead = z.object({
+  job_id: z.string(),
+  role_summary: z.string(),
+  tasks: z.array(z.string()),
+  must_have: z.array(MustHaveAnswer),
+  nice_to_have: z.array(z.string()),
+  min_years: z.number().nullable(),
+  seniority: z.enum(LEVELS),
+  degree_required: z.enum(DEGREES),
+  degree_alternative: z.boolean(),
+  work_model: z.enum([...ARRANGEMENTS, "unknown"]),
+  remote_certain: z.boolean(),
+  office_days_per_week: z.number().nullable(),
+  work_model_quote: z.string().nullable(),
+  remote_countries: z.array(z.string()),
+  residence_required_in: z.array(z.string()),
+  work_locations: z.array(z.string()),
+  contract_form: z.enum(CONTRACT_FORMS),
+  work_time: z.enum([...WORK_TIMES, "unknown"]),
+});
+
+/** What step 1 read out of one posting — facts only, nothing about the candidate. */
+export type PostingRead = z.infer<typeof PostingRead>;
+
+const ReadAnswer = z.object({ postings: z.array(PostingRead) });
+
+function buildReadPrompt(jobs: DbJob[]): string {
+  return `You read job postings from the German-speaking job market and report what
+each one says, as facts. You know nothing about any candidate and judge
+nobody. Be literal and consistent: the same posting must always get the same
+answer. Postings can be for any profession. Read the whole text: requirements
+and the workplace are often near the end. What the TEXT says always wins over
+the title or the board's location label.
+
+Most postings are in German, some in English. "Dein Profil", "Das bringst du
+mit", "Anforderungen", "Voraussetzungen", "Your profile", "What you bring",
+"Requirements" list requirements. "Deine Aufgaben", "Your tasks" list tasks.
+"Wir bieten", "Benefits" list neither.
+
+For each posting report:
+
+- role_summary: ONE English sentence, at most 25 words, saying what the person
+  concretely does all day and in which field — not the title. Name the field
+  precisely: "tests metal and plastic samples in a materials lab" (not
+  "QA tester"), "trains and evaluates machine-learning models on company data"
+  (not "AI developer"), "builds web apps that call LLM APIs", "sells software
+  to new customers by phone".
+- tasks: the main day-to-day tasks, at most 6, short English phrases.
+- must_have: every requirement the posting makes MANDATORY, at most 10, in the
+  order the posting lists them. A requirement is mandatory unless it is marked
+  optional ("idealerweise", "von Vorteil", "wünschenswert", "gerne",
+  "ein Plus", "nice to have", "optional", "bonus"); a plain list under
+  "Dein Profil" / "Requirements" is mandatory, including "sehr gute
+  Kenntnisse", "fundierte Erfahrung", "sicherer Umgang", "must", "zwingend".
+  Leave out years of experience (that is min_years), a bare degree level
+  ("abgeschlossenes Studium", "Hochschulabschluss" — that is
+  degree_required) and soft skills (communication, teamwork, reliability,
+  Belastbarkeit, Teamfähigkeit, Eigeninitiative, Motivation …). A NAMED
+  training or subject stays a must-have ("Ausbildung als
+  Steuerfachangestellte/r", "Studium der Informatik").
+  ONE line of the posting that offers alternatives is ONE entry, never
+  several: "Java oder Kotlin" → ["Java", "Kotlin"]; "Vue.js oder React" →
+  ["Vue.js", "React"]; "Ausbildung als Steuerfachangestellte/r oder
+  Weiterbildung zum Bilanzbuchhalter" → ["Steuerfachangestellte/r",
+  "Bilanzbuchhalter"]; "React, Angular oder ein vergleichbares Framework" →
+  ["React", "Angular", "comparable frontend framework"]. Only "oder" / "or"
+  / "bzw." / "alternativ" make alternatives: "React und TypeScript", "React,
+  TypeScript", "React & TypeScript" are separate must-haves, one entry each.
+  Each entry:
+    - any_of: the requirement, or its alternatives. Keep the posting's own term
+      for tools, technologies, products and certificates ("SAP S/4HANA",
+      "Kubernetes", "Staplerschein"); otherwise a short English phrase of at
+      most 6 words ("Customer service experience", "Machine-learning model
+      training", "Data engineering pipelines").
+    - kind: "language" for a spoken language ("German C1"); "qualification"
+      for a licence, state exam or registration ("Führerschein Klasse C");
+      "skill" for everything else.
+- nice_to_have: the optional requirements, at most 8, short phrases.
+- min_years: the minimum years of professional experience REQUIRED, as a
+  number: "3+ years" → 3, "3-5 Jahre" → 3, "mindestens 2 Jahre" → 2,
+  "mehrjährige Erfahrung" / "several years" → 3, "langjährige Erfahrung" /
+  "many years" → 5, "erste Berufserfahrung" / "first experience" → 1. When
+  the posting asks years in one field ("3 Jahre Data Engineering"), report
+  them all the same. null when it names none; years under nice-to-have don't
+  count.
+- seniority: the level the posting asks for. "senior" when the title says
+  Senior, Lead, Principal, Staff, Head of, Leiter, Architekt; or 5+ years are
+  required; or it asks for leading people, "Architekturverantwortung",
+  "fachliche Führung", "Expertenwissen", "tiefgreifende Expertise". "mid"
+  for roughly 2-4 years without senior wording; "Ownership", "Verantwortung
+  für …", "eigenständig" alone are not senior. "junior" for Berufseinsteiger,
+  Absolventen, entry level, 0-1 years, or no experience requirement at all.
+  "(Junior/Senior)" in the title: judge by the requirements.
+- degree_required: the lowest formal degree level the posting makes mandatory:
+  "none" if it names none or only as a nice-to-have; "ausbildung" for a
+  completed vocational training; "bachelor" for "abgeschlossenes Studium",
+  "Hochschulabschluss", "Bachelor", "degree"; "master" for "Master", "Diplom
+  (Uni)"; "phd" for "Promotion", "PhD".
+- degree_alternative: true when the posting accepts something instead of the
+  degree ("oder vergleichbare Qualifikation", "oder entsprechende
+  Berufserfahrung", "or equivalent experience", "Quereinsteiger willkommen");
+  false otherwise, and false when degree_required is "none".
+- work_model, as the TEXT describes it:
+    - "onsite": home office ruled out or the work is fully at a site —
+      "Remote-Arbeit nicht möglich", "komplett vor Ort", "100 % vor Ort",
+      "on-site position", work that can only be done there (a lab, a shop
+      floor, patients, a warehouse).
+    - "hybrid": a fixed or regular office presence — "3 Tage im Büro",
+      "2 Tage Homeoffice pro Woche", "bis zu 50 % mobiles Arbeiten",
+      "nur freitags Homeoffice", "tageweise Homeoffice", "regelmäßig vor Ort",
+      "Office-first", "hybrid", "mindestens 2 Tage am Standort".
+    - "remote": the work can be done from home with no fixed office days —
+      "100 % remote", "fully remote", "ortsunabhängig", and also the vague
+      "Homeoffice möglich", "mobiles Arbeiten möglich", "Home Office" as a
+      benefit, "bis zu 95 % mobil". An office address next to it doesn't
+      change that; a few team events a year don't either.
+    - "unknown": the text says nothing about where the work happens.
+- remote_certain: for "remote" only: true when the text clearly says fully
+  remote ("100 % remote", "fully remote", "ortsunabhängig", "komplett aus dem
+  Homeoffice", "remote-first"); false when it only says home office or mobile
+  work is possible or offered. false for every other work_model.
+- office_days_per_week: the fixed office days per week the text names
+  ("3 Tage im Büro" → 3, "2 Tage Homeoffice" in a 5-day week → 3, "nur
+  freitags Homeoffice" → 4, "bis zu 50 % mobil" → 2.5); null when none are
+  named.
+- work_model_quote: the words of the posting that decide work_model, at most
+  15 words, copied exactly; null for "unknown".
+- remote_countries: ISO country codes remote work is limited to, when the text
+  limits it: "Remote innerhalb Österreichs" → ["AT"], "remote from Germany" /
+  "deutschlandweit" → ["DE"], "remote in DACH" → ["DE","AT","CH"],
+  "EU-wide" → []. [] when no limit is named.
+- residence_required_in: cities or regions a remote worker must live in or
+  near, when the text demands it ("Wohnsitz in Berlin erforderlich", "you must
+  live within commuting distance of Munich" → ["Berlin"], ["München"]).
+  [] otherwise.
+- work_locations: the cities or towns the job is worked from, as the posting
+  names them. Several when it can be done at any of them ("Standort Hamburg,
+  Berlin oder Köln wählbar"). When the job has office days or is on site and
+  the posting names no other office, the company's address (often at the end:
+  "Musterstraße 1, 93055 Regensburg") is the workplace — list it. Leave out
+  branches merely mentioned. The board's location field is given as
+  "location" when known. [] if fully remote or no place is named.
+- contract_form: the position itself, not experience it asks for
+  ("Erfahrung aus einem Werkstudentenjob" is still "regular"):
+  "werkstudent", "ausbildung", "studium" (duales Studium), "praktikum",
+  "freelance", or "regular" for ordinary employment.
+- work_time: "fulltime" (Vollzeit), "parttime" (Teilzeit), "both" (either is
+  offered), "minijob", or "unknown".
+
+Answer with one JSON object, one entry per posting under "postings".
+
+## Postings
+${JSON.stringify(
+  jobs.map((j) => ({
+    id: j.id,
+    title: j.title,
+    company: j.company,
+    ...(j.location ? { location: j.location } : {}),
+    description: prepareDescription(j.description),
+  })),
+)}`;
+}
+
+// Five postings read come to ~1.5k tokens, five matches to less. The limits
+// leave room for long postings, and keep a runaway answer cheap.
+const READ_MAX_TOKENS = 5000;
+const MATCH_MAX_TOKENS = 3000;
+// Temperature 0 and a fixed seed: the same posting should get the same answer.
+const SEED = 7;
+
+/** Step 1 for up to one chunk of jobs, in one AI call. */
+export async function readPostings(
+  jobs: DbJob[],
+  options: Pick<GenerateOptions, "onUsage"> = {},
+): Promise<PostingRead[]> {
+  if (jobs.length === 0) return [];
+  const answer = await generateJson(buildReadPrompt(jobs), ReadAnswer, {
+    model: SCORING_MODEL,
+    temperature: 0,
+    seed: SEED,
+    maxTokens: READ_MAX_TOKENS,
+    ...options,
+  });
+  const ids = new Set(jobs.map((j) => j.id));
+  return answer.postings.filter((p) => ids.has(p.job_id));
+}
+
+/** The stored facts of a job, if they are from the current reading step. */
+export function cachedRead(job: DbJob): PostingRead | null {
+  if (job.facts_version !== FACTS_VERSION || !job.facts) return null;
+  const parsed = PostingRead.safeParse({ ...(job.facts as object), job_id: job.id });
+  return parsed.success ? parsed.data : null;
+}
+
+const MAX_LIST = 10;
+const shortList = (items: string[], max = MAX_LIST) =>
+  items
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, max);
+
+/**
+ * What step 1 read → the facts the rules work with. The work model the text
+ * names wins; office days always make it hybrid. A board location of "Home
+ * Office" says remote only when the text says nothing.
+ */
+export function toPostingFacts(
+  read: PostingRead,
+  job: Pick<DbJob, "title" | "description"> & { location?: string | null },
+  locate: (cities: string[]) => PlacePoints[] = () => [],
+  locateResidence: (cities: string[]) => PlacePoints[] = () => [],
+): PostingFacts {
+  let arrangement: WorkArrangement | null = read.work_model === "unknown" ? null : read.work_model;
+  let remoteCertain = read.remote_certain;
+  const officeDays = read.office_days_per_week ?? 0;
+  if (arrangement === "remote" && officeDays >= 1) arrangement = "hybrid";
+  // The model reads "Büro in Hamburg, Homeoffice möglich" as hybrid despite
+  // the prompt, sometimes with office days it made up. When the words it
+  // quotes as proof only say home office is possible, and the posting names
+  // no office days anywhere, it is remote — not certain.
+  if (
+    read.work_model === "hybrid" &&
+    read.work_model_quote &&
+    onlyHomeOfficePossible(read.work_model_quote) &&
+    !namesOfficePresence([job.title, job.description].filter(Boolean).join("\n"))
+  ) {
+    arrangement = "remote";
+    remoteCertain = false;
   }
-  return windows
-    .map(([start, end]) => text.slice(start, end).replace(/\s+/g, " ").trim())
-    .join(" … ")
-    .slice(0, MAX_WORKPLACE_CHARS);
+  if (arrangement === null && isRemoteLocation(job.location)) {
+    arrangement = "remote";
+    remoteCertain = false;
+  }
+  const mustHaves = read.must_have
+    .map((m) => ({ anyOf: shortList(m.any_of, 6), kind: m.kind }))
+    .filter((m) => m.anyOf.length > 0)
+    .slice(0, MAX_LIST);
+  const workLocations = shortList(read.work_locations, 5);
+  return {
+    title: job.title,
+    level: read.seniority,
+    requiredYears: read.min_years !== null && read.min_years > 0 ? read.min_years : null,
+    arrangement,
+    remoteCertain: arrangement === "remote" ? remoteCertain : undefined,
+    remoteCountries: shortList(read.remote_countries, 5).map((c) => c.toUpperCase()),
+    residencePlaces: locateResidence(shortList(read.residence_required_in, 3)),
+    degreeRequired: read.degree_required,
+    degreeAlternative: read.degree_alternative,
+    contractForm: read.contract_form,
+    workTime: read.work_time === "unknown" ? null : read.work_time,
+    taskFit: null,
+    mustHaves,
+    requirements: [],
+    dealbreaker: null,
+    proposedChance: null,
+    descriptionChars: job.description?.trim().length ?? 0,
+    workLocations,
+    places: locate(workLocations),
+  };
 }
 
-export function condenseDescription(text: string | null): string {
-  if (!text) return "(no description available)";
-  // Keep the line structure. Collapsing it away costs almost no tokens to
-  // retain (the old `\s+` mostly ate indentation) and headings like
-  // "Dein Profil" / "Deine Aufgaben" are exactly how the model tells real
-  // requirements apart from benefits boilerplate.
-  const collapsed = normalizeBlockText(text);
-  if (collapsed.length <= MAX_DESCRIPTION_CHARS) return collapsed;
-  const head = `${collapsed.slice(0, MAX_DESCRIPTION_CHARS)} …[truncated]`;
-  const workplace = workplaceSnippets(collapsed.slice(MAX_DESCRIPTION_CHARS));
-  return workplace
-    ? `${head}\n\nWorkplace details from the truncated part: … ${workplace} …`
-    : head;
-}
+// ---- step 3: matching against the profile -----------------------------------
 
 const LEVEL_LABELS: Record<string, string> = {
   junior: "junior / entry level",
@@ -85,249 +357,329 @@ function orNone(value: string | null | undefined, fallback: string): string {
 }
 
 function candidateProfile(preferences: Preferences): string {
+  const relevant = preferences.relevant_experience_years;
   return `Level: ${LEVEL_LABELS[preferences.level] ?? "mid-level"}
-Years of professional experience: ${preferences.experience_years ?? "not stated"}
+Years of professional experience: ${preferences.experience_years ?? "not stated"}${
+    relevant !== null && relevant !== undefined
+      ? `\nYears in the kind of work they are looking for: ${relevant}`
+      : ""
+  }
 What they bring — strong (tools, experience, degrees, licences): ${orNone(preferences.own_skills, "not listed")}
 What they bring — basics: ${orNone(preferences.basic_skills, "none listed")}
+What they do NOT have (never count these as met): ${orNone(preferences.lacking_skills, "none listed")}
 Spoken languages: ${orNone(preferences.spoken_languages, "not stated")}
 
 Dealbreakers — what they never want:
-"""
-${orNone(preferences.dealbreakers, "None listed.")}
-"""`;
+${
+  dealbreakerItems(preferences.dealbreakers)
+    .map((item, i) => `${i + 1}. ${item}`)
+    .join("\n") || "None listed."
+}`;
 }
 
-function buildPrompt(jobs: DbJob[], preferences: Preferences): string {
-  return `You check job postings against ONE candidate's profile, on the German job
-market. You do NOT rate the jobs. You report facts about each posting and check
-its must-have requirements against the profile; code decides everything else
-from your answers. Be literal and consistent: the same posting must always get
-the same answer. The candidate can work in any profession — read their profile
-for what it says, not as a software developer by default. Job titles say little
-("Solution Engineer" can be anything): always judge what the posting asks for
-and what the work is.
+interface MatchInput {
+  job: DbJob;
+  read: PostingRead;
+  facts: PostingFacts;
+}
+
+function buildMatchPrompt(items: MatchInput[], preferences: Preferences): string {
+  // Languages the code can check (verifyRequirements) never reach the model:
+  // it has mixed up German and English levels before.
+  const spoken = spokenLanguages(preferences.spoken_languages);
+  const forModel = (m: MustHave) =>
+    m.kind !== "language" || m.anyOf.every((l) => languageStatus(l, spoken) === null);
+  return `You compare job postings with ONE candidate's profile, on the German job
+market. Each posting has already been read for you: its role, tasks and
+numbered must-haves. Be strict and literal: the candidate decides where to
+apply from your answer, and an over-optimistic answer costs them a wasted
+application. The candidate can work in any profession — read their profile
+for what it says. Job titles say little: judge the work.
 
 ## The candidate
 ${candidateProfile(preferences)}
 
-## Reading the postings
-Most postings are in German, some in English. Read each in its own language.
-"Dein Profil", "Das bringst du mit", "Anforderungen", "Your profile" list
-requirements; "Wir bieten", "Benefits", "Deine Aufgaben" do not. Anything marked
-"Nice to have", "von Vorteil", "wünschenswert", "idealerweise", "gerne",
-"ein Plus" is NOT a must-have. Never invent a requirement that is not written
-in the posting.
-
 ## For each posting, report
 
-- requirements: the posting's MUST-HAVE requirements, at most 8, in the order
-  the posting lists them. Leave out years of experience (that is
-  required_years), soft skills (communication, teamwork, reliability,
-  Belastbarkeit, Teamfähigkeit, Eigeninitiative …) and every nice-to-have.
-  When the posting offers alternatives ("React oder OpenUI5", "React, OpenUI5
-  und andere Frameworks", "Java or Kotlin"), make them ONE requirement
-  ("React or OpenUI5") — met when the candidate has any one of them.
-  Each entry:
-    - text: a short label of at most 6 words. Keep the posting's own term for
-      tools, software, technologies and certificates ("SAP S/4HANA", "React",
-      "Staplerschein"); otherwise short English ("Customer service experience").
-    - kind:
-        - "qualification": a formal credential the posting makes MANDATORY with
-          no alternative — a licence, a state exam or registration, a specific
-          completed degree or Ausbildung stated as required ("abgeschlossene
-          Ausbildung als Pflegefachkraft", "Führerschein Klasse C zwingend").
-          If the posting accepts an alternative ("Studium oder vergleichbare
-          Qualifikation", "oder entsprechende Berufserfahrung"), it is "skill".
-        - "language": a spoken language the posting requires ("German C1").
-        - "skill": everything else — tools, methods, domain knowledge, kinds of
-          experience.
-    - status, judged ONLY from the candidate profile above:
+- requirements: one entry per numbered must-have, with its number as "index":
+    - status, judged ONLY from the profile above:
         - "met": the strong list names it or an obvious equivalent (React.js ↔
-          React, MS Office ↔ Excel, Kundenberatung ↔ customer service).
-        - "partial": only a basic or adjacent version — listed under "basics",
-          a closely related entry (Vue for React), a language one level below
-          the one asked for.
-        - "missing": nothing related anywhere in the profile. Being able to
-          learn it, or general talent, is NOT evidence — that is "missing".
-      A general requirement (specific: false) is judged against the WHOLE
-      profile, not one word: "Software engineering" is "met" when the profile
-      lists several programming languages and frameworks. The posting and the
-      profile may be in different languages (German ↔ English):
-      "Kundenberatung" is met by "Customer Success", "Webentwicklung" by "web
-      development".
+          React, MS Office ↔ Excel, Kundenberatung ↔ customer service). For
+          alternatives ("Java or Kotlin") one of them is enough.
+        - "partial": only a basic or neighbouring version — listed under
+          "basics", a closely related entry (Vue for React), a language one
+          level below the one asked for.
+        - "missing": nothing related in the profile, or it is on the "do NOT
+          have" list. Being able to learn it is NOT evidence.
+      A general requirement ("Software engineering", "Kundenberatung") is
+      judged against the WHOLE profile, across languages (German ↔ English).
+      A requirement in a neighbouring but different field is NOT met by
+      shared words: "Machine-learning model training" is not met by
+      "LLM integration"; "Data engineering pipelines" is not met by "SQL";
+      "Materials testing" is not met by "Test automation".
+    - evidence: for "met" and "partial", the profile entry that proves it,
+      copied exactly as listed, at most 8 words; null for "missing". Code
+      checks every quote word for word: a quote that isn't in the profile
+      counts as missing.
     - specific: true for a concretely named tool, technology, product,
-      certificate or degree ("React", "Kubernetes", "SAP S/4HANA", "AWS
-      Certified", "Kauffrau für Büromanagement", "B.Sc. Informatik"); false
-      for a general ability or kind of experience ("Software engineering",
-      "Full-stack development", "Customer service experience", "Product
-      experience", "Kundenberatung", "API integration", "Automation") and for
-      a whole group of degrees ("kaufmännische Ausbildung", "abgeschlossenes
-      Studium", "IT-Ausbildung"), which any degree of that group meets.
-    - core: true for the 2-4 requirements the role is built around — its main
-      technologies or the qualification it can't do without — false for the
-      rest.
-    - evidence: for "met" and "partial", copy the profile entry that proves it
-      exactly as listed ("TypeScript", "Kundenservice", "Führerschein B"), at
-      most 8 words. For a general requirement quote the single profile entry
-      that fits it best ("TypeScript" for "Software engineering"). null for
-      "missing". Code checks every quote against the profile word for word: a
-      quote that isn't there makes the requirement count as missing, so never
-      paraphrase or invent one.
-- required_years: the minimum years of professional experience the posting
-  REQUIRES, as a number ("3+ years" → 3, "2-5 Jahre" → 2, "mehrjährige
-  Erfahrung" → 2, "erste Berufserfahrung" → 1). null if it names none. Years
-  under "Nice to have" don't count.
-- posting_level: "junior", "mid" or "senior" — the level the posting ASKS FOR.
-    - "senior" if the title says Senior, Lead, Principal, Staff, Head of,
-      Leiter, Architekt; or the requirements use senior wording
-      ("Senior-Level", "langjährige Berufserfahrung", "Expertenwissen",
-      "tiefgreifende Expertise"); or 5+ years are required; or it asks for
-      leading a team.
-    - "mid" for roughly 2-4 years without senior wording. "Ownership",
-      "Verantwortung für …", "eigenständig" alone are not senior.
-    - "junior" for entry level, Berufseinsteiger, Absolventen, 0-1 years, or
-      no experience requirement at all.
-- task_fit: how the posting's day-to-day TASKS ("Deine Aufgaben", "Your
-  tasks", what the job is actually about) compare with what the candidate
-  brings (the strong list first, then basics). Ignore the job title — judge
-  the work.
-    - "same": the tasks are what their strong entries are about.
-    - "adjacent": similar or neighbouring tasks their entries clearly prepare
-      them for.
-    - "different": tasks unrelated to anything in their profile.
-- work_arrangement: where the work happens, as the posting describes it.
-    - "remote": the posting says the work can be done from home and names
-      no fixed office presence. A general mention is enough: "Homeoffice
-      möglich", "Home-Office-Option", "mobiles Arbeiten möglich", "flexible
-      Arbeitszeiten und Homeoffice", "Home Office" listed as a benefit,
-      "remote work options", "100% remote", "ortsunabhängig". If home office
-      is mentioned but the details are unclear, choose "remote". A few on-site team events a year still count.
-      An office address or "moderne Büros" next to "Homeoffice möglich" is
-      still "remote": having an office is not a fixed office presence.
-    - "hybrid": ONLY when the posting names a fixed office presence — "3 Tage
-      im Büro", "2 Tage Homeoffice", "bis zu 50 % mobiles Arbeiten", "1-2 Tage
-      pro Woche ins Büro", "regelmäßig vor Ort", "Office-first", "eine reine
-      Remote-Tätigkeit ist nicht vorgesehen", "mostly on-site".
-    - "onsite": home office is ruled out — "Remote-Arbeit oder mobiles
-      Arbeiten nicht möglich", "on-site position".
-    - "unknown": the posting says nothing about the workplace.
-- work_locations: the cities or towns this position is worked from, as the
-  posting names them ("Hamburg", "Norderstedt"). When the job has office days
-  or is on site and the posting names no other office, the company's address
-  (often at the end: "Musterstraße 1, 93055 Regensburg") IS the workplace —
-  list it. Leave out other branches the posting merely mentions. Several if it
-  can be done at any of them. [] if fully remote or no place is named at all.
-  The board's own location field is given as "location" when known.
-- contract_form: the position itself, not experience it asks for
-  ("Erfahrung aus einem Werkstudentenjob" is still "regular").
-  "werkstudent", "ausbildung", "studium" (duales Studium), "praktikum"
-  (internship), "freelance", or "regular" for ordinary employment.
-- work_time: "fulltime" (Vollzeit), "parttime" (Teilzeit), "both" (either is
-  offered), "minijob", or "unknown".
-- dealbreaker: if the posting clearly matches one of the candidate's
-  dealbreakers, a short English phrase naming it ("Cold calling", "Shift
-  work"); otherwise null. Always null when they listed none.
-- reasoning: ONE sentence in English, at most 25 words, addressing the
-  candidate as "you": what matches best and the biggest gap. No verdict.
+      certificate or degree; false for a general ability or kind of
+      experience.
+    - core: true for the 2-4 requirements the role is built around.
+Years of experience, level, degree, location and contract are checked
+separately — do not judge them here, and leave them out of chance and
+biggest_gap.
 
-## Output
-One JSON object with one entry per posting under "postings", for example:
-{"postings":[{"job_id":"uuid","requirements":[{"text":"React","kind":"skill","specific":true,"status":"met","evidence":"React","core":true},{"text":"Software engineering","kind":"skill","specific":false,"status":"met","evidence":"TypeScript","core":true},{"text":"German C1","kind":"language","specific":false,"status":"met","evidence":"Deutsch Muttersprache","core":false},{"text":"Node.js","kind":"skill","specific":true,"status":"partial","evidence":"Express","core":false},{"text":"Kubernetes","kind":"skill","specific":true,"status":"missing","evidence":null,"core":false}],"required_years":2,"posting_level":"mid","task_fit":"same","work_arrangement":"hybrid","work_locations":["Hamburg"],"contract_form":"regular","work_time":"fulltime","dealbreaker":null,"reasoning":"Your React and TypeScript work fits the core stack; Node.js on the backend is the biggest gap."}]}
+- task_fit: the role summary and tasks against what the candidate has done
+  (strong list first, then basics):
+    - "same": the same kind of work in the same field.
+    - "adjacent": neighbouring work their entries clearly prepare them for.
+    - "different": another field or kind of work, even when some words are
+      the same.
+- biggest_gap: the single biggest skill or work gap, as a short English
+  phrase ("No Kubernetes experience", "Different field: data science", "Only
+  basics in Docker"). Never empty: if everything fits, name the weakest point.
+- chance, from the must-haves and task_fit only:
+    - "very_good": EVERY must-have met and task_fit "same".
+    - "good": at most one must-have missing, or some only partly met; task_fit
+      "same" or "adjacent".
+    - "fair": two or more must-haves missing but at least half met, or
+      task_fit "adjacent" with gaps.
+    - "low": more than half of the must-haves missing, or task_fit
+      "different".
+- reasoning: ONE English sentence, at most 25 words, addressing the
+  candidate as "you": what fits best. No verdict; the gap goes in
+  biggest_gap.
+- main_activity: what the person spends most of their working time doing,
+  at most 6 words ("building web applications", "calling new customers",
+  "testing material samples in a lab").
+- dealbreakers: one entry per numbered dealbreaker of the candidate, with
+  its number as "index" and "applies": true only when the main activity or
+  the job's field IS that dealbreaker — someone refusing it would turn this
+  job down. Judge each one on its own words: building features with or for
+  customers, supporting or talking to customers is NOT acquisition or
+  sales; a company that sells products doesn't make the job sales. false for
+  most jobs. [] when the candidate listed none.
+
+Answer with one JSON object, one entry per posting under "postings".
 
 ## Postings
 ${JSON.stringify(
-  jobs.map((j) => ({
-    id: j.id,
-    title: j.title,
-    company: j.company,
-    ...(j.location ? { location: j.location } : {}),
-    description: condenseDescription(j.description),
+  items.map(({ job, read, facts }) => ({
+    id: job.id,
+    title: job.title,
+    role: read.role_summary,
+    tasks: read.tasks,
+    must_haves: (facts.mustHaves ?? []).flatMap((m, i) =>
+      forModel(m)
+        ? [
+            {
+              index: i + 1,
+              requirement: m.anyOf.join(" or "),
+              ...(m.kind === "language" ? { kind: "language" } : {}),
+            },
+          ]
+        : [],
+    ),
+    nice_to_haves_do_not_count: read.nice_to_have.slice(0, 8),
   })),
 )}`;
 }
 
-// The answer the model must give, as a schema: the provider is asked to answer
-// in exactly this shape and the reply is validated against it, so a job always
-// comes back with a checklist and a task fit. The prompt explains each field.
-const RequirementAnswer = z.object({
-  text: z.string(),
-  kind: z.enum(REQUIREMENT_KINDS),
-  specific: z.boolean(),
+const RequirementMatch = z.object({
+  index: z.number(),
   status: z.enum(REQUIREMENT_STATUSES),
   evidence: z.string().nullable(),
+  specific: z.boolean(),
   core: z.boolean(),
 });
 
-const PostingAnswer = z.object({
+const PostingMatch = z.object({
   job_id: z.string(),
-  requirements: z.array(RequirementAnswer),
-  required_years: z.number().nullable(),
-  posting_level: z.enum(LEVELS),
+  requirements: z.array(RequirementMatch),
   task_fit: z.enum(TASK_FITS),
-  work_arrangement: z.enum([...ARRANGEMENTS, "unknown"]),
-  work_locations: z.array(z.string()),
-  contract_form: z.enum(CONTRACT_FORMS),
-  work_time: z.enum([...WORK_TIMES, "unknown"]),
-  dealbreaker: z.string().nullable(),
+  biggest_gap: z.string(),
+  chance: z.enum(CHANCES),
   reasoning: z.string(),
+  main_activity: z.string(),
+  dealbreakers: z.array(z.object({ index: z.number(), applies: z.boolean() })),
 });
 
-/** One posting as the model answered it, before any checks. */
-export type PostingAnswer = z.infer<typeof PostingAnswer>;
+export type PostingMatch = z.infer<typeof PostingMatch>;
 
-const ScoringAnswer = z.object({ postings: z.array(PostingAnswer) });
+const MatchAnswer = z.object({ postings: z.array(PostingMatch) });
+
+/** Step 3 for jobs nothing ruled out, in one AI call. */
+export async function matchPostings(
+  items: MatchInput[],
+  preferences: Preferences,
+  options: Pick<GenerateOptions, "onUsage"> = {},
+): Promise<PostingMatch[]> {
+  if (items.length === 0) return [];
+  const answer = await generateJson(buildMatchPrompt(items, preferences), MatchAnswer, {
+    model: SCORING_MODEL,
+    temperature: 0,
+    seed: SEED,
+    maxTokens: MATCH_MAX_TOKENS,
+    ...options,
+  });
+  return answer.postings;
+}
+
+const DealbreakerCheck = z.object({ main_work: z.string(), is_dealbreaker: z.boolean() });
 
 /**
- * One raw model entry → the stored result, with the tier decided in code.
- * `locate` turns the cities the model read into places (the server passes the
- * place data in); without it the distance rule has nothing to measure.
+ * A second look at a dealbreaker the match step says a job hits, with the
+ * posting's own text and nothing else to think about. In a batch the model
+ * once saw "Kundenakquise" in a developer job "built together with
+ * customers"; asked on its own, it doesn't. Only the few hits get this call.
  */
-export function toChanceResult(
-  entry: Record<string, unknown>,
-  job: Pick<DbJob, "id" | "title" | "description"> & { location?: string | null },
+export async function confirmDealbreaker(
+  job: DbJob,
+  dealbreaker: string,
+  options: Pick<GenerateOptions, "onUsage"> = {},
+): Promise<boolean> {
+  const answer = await generateJson(
+    `A candidate never wants a job whose main work or field is: "${dealbreaker}".
+
+Read the job posting below. First say in at most 8 English words what the
+person spends most of their working time doing (main_work). Then decide
+is_dealbreaker: true only if that main work or the job's field IS "${dealbreaker}".
+Working on features with or for customers, supporting customers or talking
+to them is not sales or acquisition; a company that sells things doesn't
+make every job there sales.
+
+Job title: ${job.title}
+Posting:
+${prepareDescription(job.description)}`,
+    DealbreakerCheck,
+    { model: SCORING_MODEL, temperature: 0, seed: SEED, maxTokens: 200, ...options },
+  );
+  return answer.is_dealbreaker;
+}
+
+/** The model's checks of the numbered must-haves → the checklist, in the posting's order. */
+export function toRequirements(facts: PostingFacts, match: PostingMatch): Requirement[] {
+  const byIndex = new Map(match.requirements.map((r) => [r.index, r]));
+  return normalizeRequirements(
+    (facts.mustHaves ?? []).map((m, i) => {
+      const checked = byIndex.get(i + 1);
+      return {
+        text: m.anyOf.join(" or "),
+        kind: m.kind,
+        // A must-have the model skipped is not proven.
+        status: checked?.status ?? "missing",
+        evidence: checked?.evidence ?? null,
+        specific: checked?.specific ?? true,
+        core: checked?.core ?? false,
+      };
+    }),
+  );
+}
+
+const sentence = (text: string) => {
+  const t = text.trim().replace(/[.\s]+$/, "");
+  return t ? `${t}.` : "";
+};
+
+function withGap(reasoning: string, gap: string): string {
+  const g = gap.trim().replace(/[.\s]+$/, "");
+  return [sentence(reasoning), g ? `Biggest gap: ${g}.` : ""].filter(Boolean).join(" ");
+}
+
+/** A job step 2 ruled out: Low, with the first blocker as the biggest gap. */
+export function blockedResult(
+  job: Pick<DbJob, "id">,
+  read: PostingRead,
+  facts: PostingFacts,
   candidate: Candidate,
-  locate: (modelCities: string[]) => PlacePoints[] = () => [],
 ): ChanceResult {
-  const facts = readPostingFacts(entry, job);
-  // The model's claims, checked against the profile and the posting itself.
-  facts.requirements = verifyRequirements(facts.requirements, candidate);
-  // A board location of "Home Office" or "Remote" says remote even when the
-  // model found nothing in the text; the posting can still overrule it.
-  if (facts.arrangement === null && isRemoteLocation(job.location)) facts.arrangement = "remote";
-  facts.arrangement = confirmRemote(
-    facts.arrangement,
-    [job.title, job.location, job.description].filter(Boolean).join("\n"),
-  );
-  facts.places = locate(facts.workLocations);
-  const { chance, blockers, downgrades, distanceKm, workLocation } = computeChance(
-    facts,
-    candidate,
-  );
+  const checked = checkBlockers(facts, candidate);
+  // Only what the code checked for sure; the rest was never compared.
+  const requirements = (facts.mustHaves ?? []).flatMap((m): Requirement[] => {
+    const text = m.anyOf.join(" or ");
+    if (m.kind === "language") {
+      const statuses = m.anyOf.map((l) => languageStatus(l, candidate.languages));
+      const status = statuses.includes("met")
+        ? "met"
+        : statuses.includes("partial")
+          ? "partial"
+          : statuses.every((st) => st === "missing")
+            ? "missing"
+            : null;
+      return status ? [{ text, kind: m.kind, status, specific: false }] : [];
+    }
+    return lackingMustHave(m, candidate.lackingSkills)
+      ? [{ text, kind: m.kind, status: "missing" as const, specific: true }]
+      : [];
+  });
   return {
     job_id: job.id,
-    chance,
-    requirements: facts.requirements,
-    downgrades,
-    distance_km: distanceKm,
-    // Shown on every job card, even when no distance was measured.
-    work_location:
-      workLocation ??
-      facts.places[0]?.label ??
-      facts.workLocations[0] ??
-      (facts.arrangement === "remote" ? "Remote" : null),
+    chance: "low",
+    requirements,
+    downgrades: checked.downgrades,
+    distance_km: checked.distanceKm,
+    work_location: workLocationOf(facts, checked.workLocation),
     work_arrangement: facts.arrangement,
-    blocker: blockers.length > 0 ? blockers.join("; ") : null,
-    reasoning: typeof entry.reasoning === "string" ? entry.reasoning.trim() : "",
+    blocker: checked.blockers.join("; "),
+    reasoning: withGap(read.role_summary, checked.blockers[0] ?? ""),
   };
 }
 
-// Small chunks are the whole point: ~5 condensed descriptions is roughly 5k
-// tokens, which comes back in seconds instead of grinding against the request
-// timeout — and a chunk that does fail costs five jobs, not twenty-five. Five,
-// not six: each answer carries a requirement checklist (~300 tokens per job).
+function workLocationOf(facts: PostingFacts, measured: string | null): string | null {
+  // Shown on every job card, even when no distance was measured.
+  return (
+    measured ??
+    facts.places[0]?.label ??
+    facts.workLocations[0] ??
+    (facts.arrangement === "remote" ? "Remote" : null)
+  );
+}
+
+/** The first of the candidate's dealbreakers the model says applies, in their own words. */
+function hitDealbreaker(match: PostingMatch, candidate: Candidate): string | null {
+  const items = candidate.dealbreakerItems;
+  const hit = match.dealbreakers.find((d) => d.applies && items[d.index - 1]);
+  return hit ? items[hit.index - 1] : null;
+}
+
+/** A matched job: the checked checklist, the rules' caps and the model's proposal → the tier. */
+export function matchedResult(
+  job: Pick<DbJob, "id">,
+  facts: PostingFacts,
+  match: PostingMatch,
+  candidate: Candidate,
+): ChanceResult {
+  const requirements = applyLackingSkills(
+    verifyRequirements(toRequirements(facts, match), candidate),
+    candidate.lackingSkills,
+  );
+  const full: PostingFacts = {
+    ...facts,
+    requirements,
+    taskFit: match.task_fit,
+    dealbreaker: hitDealbreaker(match, candidate),
+    proposedChance: match.chance,
+  };
+  const verdict = computeChance(full, candidate);
+  return {
+    job_id: job.id,
+    chance: verdict.chance,
+    requirements,
+    downgrades: verdict.downgrades,
+    distance_km: verdict.distanceKm,
+    work_location: workLocationOf(full, verdict.workLocation),
+    work_arrangement: full.arrangement,
+    blocker: verdict.blockers.length > 0 ? verdict.blockers.join("; ") : null,
+    reasoning: withGap(match.reasoning, match.biggest_gap),
+  };
+}
+
+// ---- the whole thing, per chunk ------------------------------------------------
+
+// Five postings per call: the full texts (~1-3k tokens each) and their
+// answers stay well inside the request timeout, and a chunk that fails costs
+// five jobs, not twenty-five.
 export const CHUNK_SIZE = 5;
-const SCORING_MAX_TOKENS = 6000;
-const SCORING_SEED = 7;
 
 export function chunk<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -335,57 +687,144 @@ export function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+/** Step 1's answer → facts, with the job's places resolved when place data is at hand. */
+export function factsFor(
+  job: Pick<
+    DbJob,
+    "title" | "description" | "location" | "postal_code" | "country_code" | "latitude" | "longitude"
+  >,
+  read: PostingRead,
+  geo: ScoringGeo | null,
+): PostingFacts {
+  return toPostingFacts(
+    read,
+    job,
+    (cities) => (geo ? resolveJobPlaces(geo.index, job, cities) : []),
+    (cities) => (geo ? resolveCities(geo.index, cities) : []),
+  );
+}
+
 /**
- * Ask the model about one chunk of jobs (<= CHUNK_SIZE) in one AI call. The
- * entries have the right shape, but their content is not checked yet.
+ * Steps 2 and 3 for one posting, without any AI call: what step 1 read and,
+ * for a job nothing rules out, step 3's answer → the stored result. null when
+ * the job still needs step 3.
  */
-export async function readChunk(
-  jobs: DbJob[],
-  preferences: Preferences,
-  options: Pick<GenerateOptions, "onUsage"> = {},
-): Promise<PostingAnswer[]> {
-  // Temperature 0 and a fixed seed: the same posting should get the same
-  // checklist on every run. The checklist is ~8 entries per job, so the answer
-  // needs more room than the client's default.
-  const answer = await generateJson(buildPrompt(jobs, preferences), ScoringAnswer, {
-    temperature: 0,
-    seed: SCORING_SEED,
-    maxTokens: SCORING_MAX_TOKENS,
-    ...options,
-  });
-  return answer.postings;
-}
-
-/** The model's raw entries → checked results, at most one per job of the chunk. */
-export function judgeChunk(
-  parsed: PostingAnswer[],
-  jobs: DbJob[],
-  preferences: Preferences,
+export function judgePosting(
+  job: Parameters<typeof factsFor>[0] & Pick<DbJob, "id">,
+  read: PostingRead,
+  match: PostingMatch | null,
+  candidate: Candidate,
   geo: ScoringGeo | null = null,
-): ChanceResult[] {
-  const candidate = toCandidate(preferences, geo?.homes);
-
-  const byId = new Map(jobs.map((j) => [j.id, j]));
-  const seen = new Set<string>();
-  const results: ChanceResult[] = [];
-  for (const entry of parsed) {
-    const job = byId.get(entry.job_id);
-    if (!job || seen.has(job.id)) continue;
-    seen.add(job.id);
-    results.push(
-      toChanceResult(entry, job, candidate, (cities) =>
-        geo ? resolveJobPlaces(geo.index, job, cities) : [],
-      ),
-    );
+): ChanceResult | null {
+  const facts = factsFor(job, read, geo);
+  if (checkBlockers(facts, candidate).blockers.length > 0) {
+    return blockedResult(job, read, facts, candidate);
   }
-  return results;
+  return match ? matchedResult(job, facts, match, candidate) : null;
 }
 
-/** Score a single bounded chunk of jobs (<= CHUNK_SIZE) in one AI call. */
+export interface ChunkScore {
+  results: ChanceResult[];
+  /** Facts step 1 read fresh in this chunk — the caller stores them on the job. */
+  read: PostingRead[];
+  /** Step 3's raw answers, before the checks (the evaluation compares them). */
+  matches: PostingMatch[];
+}
+
+/**
+ * All three steps for one chunk of jobs (<= CHUNK_SIZE): at most one call to
+ * read the postings that have no stored facts yet, and one to match the ones
+ * nothing ruled out.
+ */
 export async function scoreChunk(
   jobs: DbJob[],
   preferences: Preferences,
   geo: ScoringGeo | null = null,
+  options: Pick<GenerateOptions, "onUsage"> = {},
+): Promise<ChunkScore> {
+  const candidate = toCandidate(preferences, geo?.homes);
+  const cached = new Map<string, PostingRead>();
+  for (const job of jobs) {
+    const read = cachedRead(job);
+    if (read) cached.set(job.id, read);
+  }
+  const fresh = await readPostings(
+    jobs.filter((j) => !cached.has(j.id)),
+    options,
+  );
+  for (const read of fresh) if (!cached.has(read.job_id)) cached.set(read.job_id, read);
+
+  const results: ChanceResult[] = [];
+  const toMatch: MatchInput[] = [];
+  for (const job of jobs) {
+    const read = cached.get(job.id);
+    if (!read) continue; // skipped by the model: stays unscored, the next run retries
+    const facts = factsFor(job, read, geo);
+    const { blockers } = checkBlockers(facts, candidate);
+    if (blockers.length > 0) results.push(blockedResult(job, read, facts, candidate));
+    else toMatch.push({ job, read, facts });
+  }
+
+  const matches = await matchPostings(toMatch, preferences, options);
+  // Every dealbreaker hit gets a second look; one not confirmed doesn't count.
+  await Promise.all(
+    matches.map(async (match, i) => {
+      const item = toMatch.find((t) => t.job.id === match.job_id);
+      const hit = hitDealbreaker(match, candidate);
+      if (!item || !hit) return;
+      if (!(await confirmDealbreaker(item.job, hit, options))) {
+        matches[i] = {
+          ...match,
+          dealbreakers: match.dealbreakers.map((d) => ({ ...d, applies: false })),
+        };
+      }
+    }),
+  );
+  const byId = new Map(matches.map((m) => [m.job_id, m]));
+  for (const item of toMatch) {
+    const match = byId.get(item.job.id);
+    if (match) results.push(matchedResult(item.job, item.facts, match, candidate));
+  }
+  return { results, read: fresh, matches };
+}
+
+export interface ScoreJobsOptions extends Pick<GenerateOptions, "onUsage"> {
+  concurrency?: number;
+  onProgress?: (done: number, total: number) => void;
+}
+
+/**
+ * Score any number of jobs without storing anything — for the ratings
+ * evaluation. The app's own runs go through pipeline/run-score.ts, which
+ * stores every chunk as it finishes.
+ */
+export async function scoreJobs(
+  jobs: DbJob[],
+  preferences: Preferences,
+  geo: ScoringGeo | null,
+  options: ScoreJobsOptions = {},
 ): Promise<ChanceResult[]> {
-  return judgeChunk(await readChunk(jobs, preferences), jobs, preferences, geo);
+  const chunks = chunk(jobs, CHUNK_SIZE);
+  let done = 0;
+  const settled = await runWithConcurrency(chunks, options.concurrency ?? 6, async (part) => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { results } = await scoreChunk(part, preferences, geo, options);
+        done += part.length;
+        options.onProgress?.(done, jobs.length);
+        return results;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    done += part.length;
+    options.onProgress?.(done, jobs.length);
+    throw lastError;
+  });
+  return settled.flatMap((s) => {
+    if (s.status === "fulfilled") return s.value;
+    console.error(`\nA chunk failed: ${String(s.reason)}`);
+    return [];
+  });
 }

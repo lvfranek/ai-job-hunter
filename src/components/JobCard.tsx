@@ -139,7 +139,8 @@ function ChanceBreakdown({
             </div>
           ))}
         </div>
-      ) : (
+      ) : blocker ? null : (
+        // A job ruled out by a blocker is never checked against your profile.
         <p className="mb-3 text-[12px] text-text-faint">
           The posting names no concrete must-haves.
         </p>

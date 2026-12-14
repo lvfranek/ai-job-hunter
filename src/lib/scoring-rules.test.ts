@@ -2,15 +2,16 @@ import { describe, expect, it } from "vitest";
 import type { Requirement } from "./chance";
 import type { Home, PlacePoints } from "./geo/distance";
 import {
-  confirmRemote,
   evidenceIn,
   normalizeEvidence,
   verifyRequirements,
   checklistChance,
   computeChance,
   normalizeRequirements,
-  readPostingFacts,
   toCandidate,
+  isOfficeOk,
+  languageStatus,
+  spokenLanguages,
   type CandidatePreferences,
   type PostingFacts,
 } from "./scoring-rules";
@@ -18,7 +19,8 @@ import {
 // A remote-only, mid-level candidate unless a test says otherwise.
 const prefs = (overrides: Partial<CandidatePreferences> = {}): CandidatePreferences => ({
   remote_ok: true,
-  office_ok: false,
+  hybrid_ok: false,
+  onsite_ok: false,
   excluded_employment_types: [],
   work_time_models: [],
   experience_years: null,
@@ -57,63 +59,6 @@ const judge = (
   p: Partial<CandidatePreferences> = {},
   homes: Home[] = [],
 ) => computeChance(facts(f), toCandidate(prefs(p), homes));
-
-describe("readPostingFacts", () => {
-  const job = { title: "Dev", description: "x".repeat(500) };
-
-  it("reads valid facts and drops unknown values", () => {
-    expect(
-      readPostingFacts(
-        {
-          work_arrangement: "Hybrid",
-          posting_level: "unknown",
-          required_years: "3",
-          contract_form: "Werkstudent",
-          work_time: "sometimes",
-          task_fit: "adjacent",
-          requirements: [{ text: "Java", kind: "skill", status: "missing" }],
-          dealbreaker: "null",
-          work_locations: ["Hamburg", 4, "", "Kiel"],
-        },
-        job,
-      ),
-    ).toEqual({
-      title: "Dev",
-      level: null,
-      requiredYears: 3,
-      arrangement: "hybrid",
-      contractForm: "werkstudent",
-      workTime: null,
-      taskFit: "adjacent",
-      requirements: [
-        {
-          text: "Java",
-          kind: "skill",
-          status: "missing",
-          evidence: null,
-          core: false,
-          specific: true,
-        },
-      ],
-      dealbreaker: null,
-      descriptionChars: 500,
-      workLocations: ["Hamburg", "Kiel"],
-      places: [],
-    });
-  });
-
-  it('treats "unknown" arrangement and null years as not stated', () => {
-    const read = readPostingFacts({ work_arrangement: "unknown", required_years: null }, job);
-    expect(read.arrangement).toBeNull();
-    expect(read.requiredYears).toBeNull();
-  });
-
-  it("maps level synonyms and counts a missing description as empty", () => {
-    const read = readPostingFacts({ posting_level: "Entry" }, { title: "Dev", description: null });
-    expect(read.level).toBe("junior");
-    expect(read.descriptionChars).toBe(0);
-  });
-});
 
 describe("normalizeRequirements", () => {
   it("drops soft skills but keeps language requirements", () => {
@@ -222,8 +167,8 @@ describe("checklistChance", () => {
     expect(checklistChance(ALL_MET)).toBe("very_good");
   });
 
-  it("allows one partial for Very good, not two", () => {
-    expect(checklistChance([met("A"), met("B"), met("C"), partial("D")])).toBe("very_good");
+  it("needs every must-have fully met for Very good", () => {
+    expect(checklistChance([met("A"), met("B"), met("C"), partial("D")])).toBe("good");
     expect(checklistChance([met("A"), met("B"), partial("C"), partial("D")])).toBe("good");
   });
 
@@ -234,7 +179,7 @@ describe("checklistChance", () => {
   const core = (r: Requirement): Requirement => ({ ...r, core: true });
 
   it("weighs the core requirements most", () => {
-    // Every core requirement met, one side requirement missing: still Very good.
+    // Every core requirement met, one side requirement missing: Good, never Very good.
     expect(
       checklistChance([
         core(met("TypeScript")),
@@ -246,7 +191,7 @@ describe("checklistChance", () => {
         partial("Prompting"),
         missing("Automated tests"),
       ]),
-    ).toBe("very_good");
+    ).toBe("good");
     // One key requirement missing: never Very good, Good only when nearly all else fits.
     const oneKeyGap = [
       core(missing("Accessibility")),
@@ -290,9 +235,7 @@ describe("checklistChance", () => {
     expect(checklistChance([missing("A"), met("B"), met("C"), missing("D"), met("E")])).toBe(
       "fair",
     );
-    expect(checklistChance([met("A"), met("B"), met("C"), met("D"), missing("E")])).toBe(
-      "very_good",
-    );
+    expect(checklistChance([met("A"), met("B"), met("C"), met("D"), missing("E")])).toBe("good");
   });
 
   it("drops to Fair and Low as coverage falls", () => {
@@ -364,7 +307,7 @@ describe("computeChance — blockers", () => {
   it("blocks a hybrid job for a remote-only candidate", () => {
     const out = judge({ arrangement: "hybrid" });
     expect(out.chance).toBe("low");
-    expect(out.blockers).toEqual(["Hybrid with office days – you only want 100% remote"]);
+    expect(out.blockers).toEqual(["Hybrid with office days – you don't want hybrid jobs"]);
   });
 
   it("blocks a posting that never says it's remote for a remote-only candidate", () => {
@@ -374,17 +317,25 @@ describe("computeChance — blockers", () => {
   });
 
   it("doesn't hold back a posting that doesn't say how it's worked when office work is fine", () => {
-    expect(judge({ arrangement: null }, { office_ok: true }).chance).toBe("very_good");
-    expect(judge({ arrangement: "onsite" }, { office_ok: true }).chance).toBe("very_good");
+    expect(judge({ arrangement: null }, { hybrid_ok: true, onsite_ok: true }).chance).toBe(
+      "very_good",
+    );
+    expect(judge({ arrangement: "onsite" }, { hybrid_ok: true, onsite_ok: true }).chance).toBe(
+      "very_good",
+    );
   });
 
   it("blocks a remote job when remote isn't wanted", () => {
-    const out = judge({ arrangement: "remote" }, { remote_ok: false, office_ok: true });
+    const out = judge(
+      { arrangement: "remote" },
+      { remote_ok: false, hybrid_ok: true, onsite_ok: true },
+    );
     expect(out.chance).toBe("low");
     expect(out.blockers).toEqual(["Remote – you don't want fully remote jobs"]);
-    expect(judge({ arrangement: "hybrid" }, { remote_ok: false, office_ok: true }).chance).toBe(
-      "very_good",
-    );
+    expect(
+      judge({ arrangement: "hybrid" }, { remote_ok: false, hybrid_ok: true, onsite_ok: true })
+        .chance,
+    ).toBe("very_good");
   });
 
   it("blocks an excluded contract form the title names", () => {
@@ -466,11 +417,12 @@ describe("computeChance — blockers", () => {
     expect(degree.chance).toBe("good");
   });
 
-  it("does not block a partly met language", () => {
+  it("does not block a partly met language, but it isn't Very good", () => {
     const out = judge({
       requirements: [...ALL_MET, { text: "German C1", kind: "language", status: "partial" }],
     });
-    expect(out.chance).toBe("very_good");
+    expect(out.blockers).toEqual([]);
+    expect(out.chance).toBe("good");
   });
 
   it("blocks a dealbreaker only when the candidate wrote some", () => {
@@ -485,7 +437,7 @@ describe("computeChance — blockers", () => {
       { work_time_models: ["vollzeit"] },
     );
     expect(out.blockers).toEqual([
-      "On-site, no home office – you only want 100% remote",
+      "On-site, no home office – you don't want on-site jobs",
       "Minijob – not a working time you accept",
     ]);
   });
@@ -505,8 +457,8 @@ describe("computeChance — distance", () => {
   const norderstedt: PlacePoints = { label: "Norderstedt", points: [[53.7, 10.0]] };
   const munich: PlacePoints = { label: "München", points: [[48.14, 11.58]] };
   const potsdam: PlacePoints = { label: "Potsdam", points: [[52.4, 13.06]] };
-  const hybrid = { remote_ok: true, office_ok: true };
-  const office = { remote_ok: false, office_ok: true };
+  const hybrid = { remote_ok: true, hybrid_ok: true, onsite_ok: true };
+  const office = { remote_ok: false, hybrid_ok: true, onsite_ok: true };
 
   it("blocks an office job outside every radius and says how far", () => {
     const out = judge({ arrangement: "hybrid", places: [munich] }, hybrid, [hamburg, berlin]);
@@ -543,11 +495,12 @@ describe("computeChance — distance", () => {
     );
   });
 
-  it("rates a far job Low even when the posting doesn't say how it's worked", () => {
+  it("holds back a far job that doesn't say how it's worked, without ruling it out", () => {
     const out = judge({ arrangement: null, places: [munich] }, hybrid, [hamburg]);
-    expect(out.chance).toBe("low");
-    expect(out.blockers).toEqual([
-      "Office in München, 612 km away – you want within 10 km of Hamburg",
+    expect(out.chance).toBe("fair");
+    expect(out.blockers).toEqual([]);
+    expect(out.downgrades).toEqual([
+      "Work model not stated, office in München is 612 km away – at most Fair",
     ]);
   });
 
@@ -585,7 +538,7 @@ describe("computeChance — distance", () => {
 
   it("still blocks office jobs when office jobs aren't wanted", () => {
     const out = judge({ arrangement: "hybrid", places: [norderstedt] }, {}, [hamburg]);
-    expect(out.blockers).toEqual(["Hybrid with office days – you only want 100% remote"]);
+    expect(out.blockers).toEqual(["Hybrid with office days – you don't want hybrid jobs"]);
     expect(out.distanceKm).toBeNull();
   });
 });
@@ -706,57 +659,6 @@ describe("verifyRequirements — the model's claims need proof", () => {
   });
 });
 
-describe("confirmRemote — remote unless the posting names office presence", () => {
-  it.each([
-    ["Frontend Developer (100% remote)", "remote"],
-    ["Wir arbeiten komplett remote.", "remote"],
-    ["Ortsunabhängiges Arbeiten in ganz Deutschland", "remote"],
-    ["100% Home-Office möglich", "remote"],
-    ["Du arbeitest komplett aus dem Homeoffice", "remote"],
-    // A general home-office mention is enough.
-    ["Flexible Arbeitszeiten und Homeoffice", "remote"],
-    ["Standort Essen (Homeoffice Option)", "remote"],
-    ["Home-Office möglich, Büro in Bremen", "remote"],
-    ["Mobiles Arbeiten nach Absprache", "remote"],
-    ["Benefits: 30 Tage Urlaub, Homeoffice, Jobrad", "remote"],
-    ["We offer remote work options.", "remote"],
-    // Fixed office presence makes it hybrid.
-    ["3 Tage Office, 2 Tage Homeoffice", "hybrid"],
-    ["bis zu 50 % Mobile Office", "hybrid"],
-    ["1-2 Tage pro Woche ins Büro, sonst Homeoffice", "hybrid"],
-    ["Homeoffice möglich, aber regelmäßig vor Ort im Team", "hybrid"],
-    ["Wir sind Office-first, Homeoffice nach Absprache", "hybrid"],
-    ["Eine reine Remote-Tätigkeit ist nicht vorgesehen.", "hybrid"],
-    ["Hybrid role, mostly on-site in Berlin", "hybrid"],
-    // Home office ruled out.
-    ["Remote-Arbeit nicht möglich", "onsite"],
-    ["Remote-Arbeit oder mobiles Arbeiten nicht möglich", "onsite"],
-    ["This is an on-site position in Munich.", "onsite"],
-    // Nothing about home office at all.
-    ["Moderne Büros in der Innenstadt", null],
-  ])("%s → %s", (text, expected) => {
-    expect(confirmRemote("remote", text)).toBe(expected);
-  });
-
-  it("turns hybrid into remote when the posting only says home office is possible", () => {
-    expect(confirmRemote("hybrid", "Moderne Büros in Hamburg\n- Homeoffice möglich")).toBe(
-      "remote",
-    );
-    expect(confirmRemote("hybrid", "Hybrid, Homeoffice möglich")).toBe("hybrid");
-    expect(confirmRemote("hybrid", "2 Tage Homeoffice pro Woche")).toBe("hybrid");
-    expect(confirmRemote("hybrid", "Homeoffice an 2 Tagen pro Woche, sonst im Büro")).toBe(
-      "hybrid",
-    );
-    expect(confirmRemote("hybrid", "Arbeit vor Ort, Homeoffice nach Absprache")).toBe("hybrid");
-    expect(confirmRemote("hybrid", "Moderne Büros in Hamburg")).toBe("hybrid");
-  });
-
-  it("never touches on-site or unknown", () => {
-    expect(confirmRemote("onsite", "remote")).toBe("onsite");
-    expect(confirmRemote(null, "Homeoffice möglich")).toBeNull();
-  });
-});
-
 describe("computeChance — caps", () => {
   it("caps a one-year gap at Good and leaves no gap alone", () => {
     expect(judge({ requiredYears: 2 }, { experience_years: 1 }).chance).toBe("good");
@@ -828,7 +730,125 @@ describe("computeChance — caps", () => {
     expect(out.chance).toBe("fair");
     expect(out.downgrades).toEqual([
       "Asks 2 years, you have 1 year – at most Good",
+      "2 must-haves are not fully met – at most Good",
       "Tasks only partly match your experience – at most Good",
     ]);
+  });
+
+  it("lets the model's own tier lower the result, never raise it", () => {
+    expect(judge({ proposedChance: "fair" }).chance).toBe("fair");
+    expect(
+      judge({ proposedChance: "very_good", requirements: [...ALL_MET, missing("X")] }).chance,
+    ).toBe("good");
+  });
+});
+
+describe("checkBlockers — the new preferences", () => {
+  const hamburg: Home = { label: "Hamburg", points: [[53.55, 9.99]], radiusKm: 25 };
+  const berlin: PlacePoints = { label: "Berlin", points: [[52.52, 13.4]] };
+  const munich: PlacePoints = { label: "München", points: [[48.14, 11.58]] };
+  const all = { remote_ok: true, hybrid_ok: true, onsite_ok: true };
+
+  it("splits hybrid from on-site", () => {
+    const hybridOnly = { ...all, onsite_ok: false };
+    expect(judge({ arrangement: "hybrid" }, hybridOnly).chance).toBe("very_good");
+    expect(judge({ arrangement: "onsite" }, hybridOnly).blockers).toEqual([
+      "On-site, no home office – you don't want on-site jobs",
+    ]);
+    expect(isOfficeOk({ hybrid_ok: false, onsite_ok: true })).toBe(true);
+    expect(isOfficeOk({ hybrid_ok: false, onsite_ok: false })).toBe(false);
+  });
+
+  it("blocks remote jobs limited to another country, only when the country is set", () => {
+    expect(judge({ remoteCountries: ["AT"] }, { remote_country: "DE" }).blockers).toEqual([
+      "Remote only from AT – you live in DE",
+    ]);
+    expect(judge({ remoteCountries: ["DE", "AT"] }, { remote_country: "DE" }).chance).toBe(
+      "very_good",
+    );
+    expect(judge({ remoteCountries: ["AT"] }).chance).toBe("very_good");
+  });
+
+  it("checks where a remote worker must live against the cities", () => {
+    const out = judge({ residencePlaces: [berlin] }, all, [hamburg]);
+    expect(out.blockers).toEqual([
+      "Must live in or near Berlin – you want within 25 km of Hamburg",
+    ]);
+  });
+
+  it("never measures a remote job, but caps an uncertain one when office days there would fail", () => {
+    const certain = judge({ places: [munich] }, all, [hamburg]);
+    expect(certain.chance).toBe("very_good");
+    expect(certain.distanceKm).toBeNull();
+    const unsure = judge({ remoteCertain: false, places: [munich] }, all, [hamburg]);
+    expect(unsure.chance).toBe("good");
+    expect(unsure.blockers).toEqual([]);
+    expect(unsure.downgrades[0]).toBe(
+      "Remote not certain – the posting only says home office is possible – at most Good",
+    );
+    // Near enough for office days anyway: just a note.
+    const near = judge(
+      { remoteCertain: false, places: [{ label: "Hamburg", points: [[53.56, 10.0]] }] },
+      all,
+      [hamburg],
+    );
+    expect(near.chance).toBe("very_good");
+    expect(near.downgrades).toEqual([
+      "Remote not certain – the posting only says home office is possible",
+    ]);
+  });
+
+  it("checks a mandatory degree against the candidate's, only when stated and without alternative", () => {
+    expect(judge({ degreeRequired: "master" }, { highest_degree: "bachelor" }).blockers).toEqual([
+      "Master's degree required, no alternative – you have bachelor's degree",
+    ]);
+    expect(
+      judge({ degreeRequired: "master", degreeAlternative: true }, { highest_degree: "bachelor" })
+        .chance,
+    ).toBe("very_good");
+    expect(judge({ degreeRequired: "bachelor" }, { highest_degree: "master" }).chance).toBe(
+      "very_good",
+    );
+    expect(judge({ degreeRequired: "master" }).chance).toBe("very_good");
+  });
+
+  it("compares required years with the years in the field when given", () => {
+    const p = { experience_years: 5, relevant_experience_years: 1 };
+    expect(judge({ requiredYears: 3 }, p).downgrades).toEqual([
+      "Asks 3 years, you have 1 year in this field – at most Fair",
+    ]);
+    expect(judge({ requiredYears: 3 }, { experience_years: 5 }).chance).toBe("very_good");
+  });
+
+  it("blocks a language the profile clearly lacks before the model is asked", () => {
+    const p = { spoken_languages: "Deutsch Muttersprache, Englisch B1" };
+    expect(judge({ mustHaves: [{ anyOf: ["French B2"], kind: "language" }] }, p).blockers).toEqual([
+      "Missing language: French B2",
+    ]);
+    expect(judge({ mustHaves: [{ anyOf: ["English B2"], kind: "language" }] }, p).blockers).toEqual(
+      [],
+    );
+    expect(
+      judge({ mustHaves: [{ anyOf: ["German C1", "English C2"], kind: "language" }] }, p).blockers,
+    ).toEqual([]);
+  });
+});
+
+describe("languageStatus", () => {
+  const spoken = spokenLanguages(
+    "Deutsch: Muttersprache, Englisch: verhandlungssicher C1, Polnisch B1",
+  );
+
+  it("compares the language and its level", () => {
+    expect(languageStatus("German C1", spoken)).toBe("met");
+    expect(languageStatus("Sehr gute Englischkenntnisse", spoken)).toBe("met");
+    expect(languageStatus("English C2", spoken)).toBe("partial");
+    expect(languageStatus("Polish C1", spoken)).toBe("missing");
+    expect(languageStatus("French", spoken)).toBe("missing");
+  });
+
+  it("leaves what it can't read to the model", () => {
+    expect(languageStatus("Klingon", spoken)).toBeNull();
+    expect(languageStatus("German C1", spokenLanguages(""))).toBeNull();
   });
 });

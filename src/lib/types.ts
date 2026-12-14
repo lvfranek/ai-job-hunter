@@ -29,16 +29,27 @@ export interface Preferences {
   // tasks against. Chips on the page, stored comma-separated.
   own_skills: string; // strong: tools, experience, degrees, licences (counts as met)
   basic_skills: string; // basics (count as partly met)
+  // Skills they know they don't have. As a posting's must-have: Low. As a
+  // nice-to-have: no effect. Chips, stored comma-separated.
+  lacking_skills: string;
   spoken_languages: string; // e.g. "German native, English C1"
   // Experience — applied in code (scoring-rules.ts), never left to the model.
   experience_years: number | null; // years of professional experience
+  // Years in the kind of work they're looking for; null = same as experience_years.
+  relevant_experience_years: number | null;
+  // none | ausbildung | bachelor | master; null = not stated, degrees aren't checked.
+  highest_degree: string | null;
   level: string; // junior | mid | senior, picked by hand
   dealbreakers: string; // free text: what they never want — a match makes the job Low
   // Where.
   remote_ok: boolean; // fully remote jobs are fine
-  office_ok: boolean; // hybrid / on-site jobs are fine (within work_locations, if any)
+  hybrid_ok: boolean; // jobs with fixed office days are fine (within work_locations, if any)
+  onsite_ok: boolean; // fully on-site jobs are fine (within work_locations, if any)
+  // ISO code of the country they live in (DE, AT, CH); remote jobs limited to
+  // another country are Low. null = not checked.
+  remote_country: string | null;
   // Cities they'd commute to for hybrid or on-site work, each with its own
-  // radius. Ignored when office work isn't wanted; empty = any place.
+  // radius. Never applied to remote jobs; empty = any place.
   work_locations: WorkLocation[];
   // Contract forms NOT accepted (freelance | ausbildung | studium | werkstudent |
   // praktikum). The page shows the inverse, as the forms you accept.
@@ -85,6 +96,10 @@ export interface DbJob {
   country_code: string | null;
   latitude: number | null;
   longitude: number | null;
+  // What the scorer's first step read out of the posting (ai/job-scorer.ts),
+  // kept so a change of preferences doesn't read every posting again.
+  facts?: unknown;
+  facts_version?: number;
   created_at: string;
 }
 

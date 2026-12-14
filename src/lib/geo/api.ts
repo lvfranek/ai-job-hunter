@@ -2,6 +2,7 @@ import "server-only";
 import { getPlaceIndex } from "./load";
 import { resolvePlace, searchPlaces, suggestPlaces } from "./places";
 import type { PreferencesInput } from "@/lib/preferences";
+import { isOfficeOk } from "@/lib/scoring-rules";
 import type { WorkLocation } from "@/lib/types";
 
 // What the API routes (real and demo) do with places: autocomplete, and
@@ -29,7 +30,7 @@ export async function placeSearch(
 export async function withResolvedWorkLocations(
   preferences: PreferencesInput,
 ): Promise<{ preferences: PreferencesInput } | { error: string }> {
-  if (!preferences.office_ok || preferences.work_locations.length === 0) {
+  if (!isOfficeOk(preferences) || preferences.work_locations.length === 0) {
     return { preferences };
   }
   const index = await getPlaceIndex();

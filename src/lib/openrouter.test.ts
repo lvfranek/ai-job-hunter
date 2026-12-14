@@ -41,14 +41,17 @@ describe("generateJson", () => {
     expect(repair[2].content).toContain("years");
   });
 
-  it("also repairs text that isn't JSON at all", async () => {
-    fakeOpenRouter("Sure! Here is the JSON:", '{"name":"Ada","years":1}');
-    expect(await generateJson("prompt", Answer)).toEqual({ name: "Ada", years: 1 });
+  it("asks again from scratch, with another seed, when the answer isn't JSON at all", async () => {
+    // Under a strict schema the model sometimes loops on whitespace until the limit.
+    const bodies = fakeOpenRouter(`{"name": "Ada"${"\t".repeat(50)}`, '{"name":"Ada","years":1}');
+    expect(await generateJson("prompt", Answer, { seed: 7 })).toEqual({ name: "Ada", years: 1 });
+    expect(bodies[1].messages).toEqual([{ role: "user", content: "prompt" }]);
+    expect([bodies[0].seed, bodies[1].seed]).toEqual([7, 8]);
   });
 
-  it("gives up after the repair attempt", async () => {
-    const bodies = fakeOpenRouter('{"name":1}', '{"name":2}');
+  it("gives up after three answers", async () => {
+    const bodies = fakeOpenRouter('{"name":1}', '{"name":2}', '{"name":3}');
     await expect(generateJson("prompt", Answer)).rejects.toBeInstanceOf(InvalidAnswerError);
-    expect(bodies).toHaveLength(2);
+    expect(bodies).toHaveLength(3);
   });
 });

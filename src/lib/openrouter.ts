@@ -6,6 +6,9 @@ import { getCredential } from "./credentials";
 // is tuned and evaluated against it. It must stay a fast INSTRUCT model — see DEFAULT_MAX_TOKENS.
 export const AI_MODEL = "qwen/qwen3-next-80b-a3b-instruct";
 
+// The model job scoring uses — the same as AI_MODEL.
+export const SCORING_MODEL = AI_MODEL;
+
 // A stalled connection with no timeout is what lets a single hung request freeze
 // a whole scoring run (Promise.all never settles, the run stays "running"
 // forever). Abort well before any platform function timeout so the caller can
@@ -154,6 +157,8 @@ export async function generateText(prompt: string, options: GenerateOptions = {}
   );
 }
 
+const NOT_JSON = "not valid JSON";
+
 /** The model's answer still didn't match the schema after the repair attempt. */
 export class InvalidAnswerError extends Error {
   constructor(problems: string) {
@@ -162,9 +167,12 @@ export class InvalidAnswerError extends Error {
   }
 }
 
-// One repair round: the model sees its own answer and what was wrong with it.
-// A second miss is not worth another call; the caller treats it as a failure.
-const JSON_ATTEMPTS = 2;
+// Up to two more calls after a bad answer. An answer in the wrong shape gets a
+// repair round: the model sees its own answer and what was wrong with it. An
+// answer that isn't JSON at all is asked again from scratch with another seed:
+// under a strict schema the model sometimes runs into a loop of whitespace
+// until the token limit, and sending that back only repeats it.
+const JSON_ATTEMPTS = 3;
 
 /** Why an answer is not valid, short enough to send back to the model. */
 function problemsOf(raw: string, schema: z.ZodType): string | null {
@@ -172,7 +180,7 @@ function problemsOf(raw: string, schema: z.ZodType): string | null {
   try {
     value = JSON.parse(raw);
   } catch (error) {
-    return `not valid JSON (${(error as Error).message})`;
+    return `${NOT_JSON} (${(error as Error).message})`;
   }
   const result = schema.safeParse(value);
   if (result.success) return null;
@@ -194,14 +202,25 @@ export async function generateJson<T>(
 ): Promise<T> {
   const apiKey = await getCredential("openrouter_api_key");
   const format = { name: "answer", schema: z.toJSONSchema(schema) };
-  const messages: Message[] = [{ role: "user", content: prompt }];
+  let messages: Message[] = [{ role: "user", content: prompt }];
   let problems = "";
   for (let attempt = 1; attempt <= JSON_ATTEMPTS; attempt++) {
-    const raw = await callOpenRouter(options.model ?? AI_MODEL, messages, apiKey, options, format);
+    const seed = options.seed != null ? options.seed + attempt - 1 : undefined;
+    const raw = await callOpenRouter(
+      options.model ?? AI_MODEL,
+      messages,
+      apiKey,
+      { ...options, seed },
+      format,
+    );
     const found = problemsOf(raw, schema);
     if (found === null) return schema.parse(JSON.parse(raw));
     problems = found;
-    console.warn(`Invalid model answer (attempt ${attempt}): ${problems}`);
+    console.warn(`Invalid model answer (attempt ${attempt}): ${problems.slice(0, 200)}`);
+    if (found.startsWith(NOT_JSON)) {
+      messages = [{ role: "user", content: prompt }];
+      continue;
+    }
     messages.push(
       { role: "assistant", content: raw },
       {

@@ -76,11 +76,40 @@ describe("normalizePreferences", () => {
     expect(normalizePreferences({ level: "senior" }).level).toBe("senior");
   });
 
-  it("keeps the two location switches, on unless turned off", () => {
-    expect(normalizePreferences({})).toMatchObject({ remote_ok: true, office_ok: true });
-    expect(normalizePreferences({ remote_ok: false, office_ok: "no" })).toMatchObject({
-      remote_ok: false,
-      office_ok: true,
+  it("keeps the three work-model switches, on unless turned off", () => {
+    expect(normalizePreferences({})).toMatchObject({
+      remote_ok: true,
+      hybrid_ok: true,
+      onsite_ok: true,
+    });
+    expect(
+      normalizePreferences({ remote_ok: false, hybrid_ok: "no", onsite_ok: false }),
+    ).toMatchObject({ remote_ok: false, hybrid_ok: true, onsite_ok: false });
+  });
+
+  it("leaves the new checks off unless they're set", () => {
+    expect(normalizePreferences({})).toMatchObject({
+      lacking_skills: "",
+      highest_degree: null,
+      relevant_experience_years: null,
+      remote_country: null,
+    });
+    expect(
+      normalizePreferences({
+        lacking_skills: ["Kubernetes", " SAP "],
+        highest_degree: "bachelor",
+        relevant_experience_years: "1.5",
+        remote_country: "AT",
+      }),
+    ).toMatchObject({
+      lacking_skills: "Kubernetes, SAP",
+      highest_degree: "bachelor",
+      relevant_experience_years: 1.5,
+      remote_country: "AT",
+    });
+    expect(normalizePreferences({ highest_degree: "phd", remote_country: "US" })).toMatchObject({
+      highest_degree: null,
+      remote_country: null,
     });
   });
 

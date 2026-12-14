@@ -1,12 +1,12 @@
 import { getSupabaseServerClient, CURRENT_USER_ID, selectAll } from "@/lib/supabase";
-import { CHUNK_SIZE, chunk, scoreChunk, type ScoringGeo } from "@/lib/ai/job-scorer";
+import { CHUNK_SIZE, chunk, FACTS_VERSION, scoreChunk, type ScoringGeo } from "@/lib/ai/job-scorer";
 import { getPlaceIndex } from "@/lib/geo/load";
 import { resolveHomes } from "@/lib/geo/places";
 import { parseDbTimestamp } from "@/lib/db-time";
 import { MANUAL_PLATFORM } from "@/lib/mock-data";
 import { scoreFilterIncludes, type ScoreOptions } from "@/lib/rescore";
-import { AI_MODEL, OpenRouterError } from "@/lib/openrouter";
-import { SCORING_VERSION } from "@/lib/scoring-rules";
+import { OpenRouterError, SCORING_MODEL } from "@/lib/openrouter";
+import { isOfficeOk, SCORING_VERSION } from "@/lib/scoring-rules";
 import type { DbJob, Preferences } from "@/lib/types";
 
 // Run this many chunks concurrently. Chunks are small now (5 condensed jobs, a
@@ -16,8 +16,9 @@ const CONCURRENCY = 6;
 
 // Hard ceiling on a single chunk, independent of the AI client's own timeout —
 // if a chunk somehow neither resolves nor rejects, the run must not hang on it.
-// A healthy small chunk answers in seconds; 60s already means something is wrong.
-const CHUNK_TIMEOUT_MS = 60_000;
+// A chunk makes up to two calls (read the postings, then match them), each a
+// few seconds to half a minute; two minutes means something is wrong.
+const CHUNK_TIMEOUT_MS = 120_000;
 
 // One retry per chunk soaks up transient provider errors (429s, 5xx, brief
 // network blips) so a whole run doesn't finish with holes in it.
@@ -67,7 +68,7 @@ async function scoreChunkResilient(
  */
 async function scoringGeo(preferences: Preferences): Promise<ScoringGeo> {
   const index = await getPlaceIndex();
-  if (!preferences.office_ok) return { index, homes: [] };
+  if (!isOfficeOk(preferences)) return { index, homes: [] };
   const { homes, unresolved } = resolveHomes(index, preferences.work_locations ?? []);
   if (unresolved.length > 0) {
     console.warn(`Work locations not found, ignored: ${unresolved.join(", ")}`);
@@ -230,7 +231,7 @@ export async function runScorePipeline(
       completed_chunks: 0,
       scored: 0,
       failed: 0,
-      model: AI_MODEL,
+      model: SCORING_MODEL,
     });
 
     const geo = await scoringGeo(preferences);
@@ -266,7 +267,20 @@ export async function runScorePipeline(
       await Promise.all(
         round.map(async (jobChunk, idx) => {
           try {
-            const results = await scoreChunkResilient(jobChunk, preferences, geo);
+            const { results, read } = await scoreChunkResilient(jobChunk, preferences, geo);
+            // Keep what was read, so the next change of preferences doesn't
+            // read these postings again. Losing it only costs a re-read.
+            await Promise.all(
+              read.map(({ job_id, ...facts }) =>
+                supabase
+                  .from("jobs")
+                  .update({ facts, facts_version: FACTS_VERSION })
+                  .eq("id", job_id)
+                  .then(({ error }) => {
+                    if (error) console.error("Storing posting facts failed:", error.message);
+                  }),
+              ),
+            );
             if (results.length > 0) {
               const { error } = await supabase.from("job_matches").upsert(
                 results.map((r) => ({

@@ -10,12 +10,20 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { chunk, CHUNK_SIZE, judgeChunk, readChunk } from "@/lib/ai/job-scorer";
+import {
+  chunk,
+  CHUNK_SIZE,
+  scoreChunk,
+  toPostingFacts,
+  toRequirements,
+  type PostingMatch,
+  type PostingRead,
+} from "@/lib/ai/job-scorer";
 import { chanceShortLabels, type Chance, type Requirement } from "@/lib/chance";
 import data from "@/lib/geo/places-dach.json";
 import { buildPlaceIndex, resolveHomes } from "@/lib/geo/places";
-import { AI_MODEL, type Usage } from "@/lib/openrouter";
-import { normalizeRequirements, readPostingFacts, SCORING_VERSION } from "@/lib/scoring-rules";
+import { SCORING_MODEL as AI_MODEL, type Usage } from "@/lib/openrouter";
+import { SCORING_VERSION } from "@/lib/scoring-rules";
 import type { ChanceResult } from "@/lib/scoring-rules";
 import type { DbJob, Preferences } from "@/lib/types";
 import { CANDIDATES, CASES, type CandidateId, type EvalCase } from "./cases";
@@ -88,7 +96,9 @@ interface Outcome {
   caseId: string;
   run: number;
   result: ChanceResult | null;
-  entry: Record<string, unknown> | null;
+  /** What step 1 read, and step 3's raw answer (null when the job was ruled out before it). */
+  read: PostingRead | null;
+  match: PostingMatch | null;
   error?: string;
 }
 
@@ -113,16 +123,18 @@ async function runOnce(run: number, stats: ChunkStat[]): Promise<Outcome[]> {
       const usages: Usage[] = [];
       const start = Date.now();
       try {
-        const entries = await readChunk(chunkJobs, preferences, { onUsage: (u) => usages.push(u) });
+        const { results, read, matches } = await scoreChunk(chunkJobs, preferences, geo, {
+          onUsage: (u) => usages.push(u),
+        });
         stats.push({ ms: Date.now() - start, usages, jobs: part.length });
-        const results = judgeChunk(entries, chunkJobs, preferences, geo);
         return part.map((c): Outcome => {
           const job = jobs.get(c.id)!;
           return {
             caseId: c.id,
             run,
             result: results.find((r) => r.job_id === job.id) ?? null,
-            entry: entries.find((e) => e.job_id === job.id) ?? null,
+            read: read.find((e) => e.job_id === job.id) ?? null,
+            match: matches.find((m) => m.job_id === job.id) ?? null,
           };
         });
       } catch (error) {
@@ -131,7 +143,8 @@ async function runOnce(run: number, stats: ChunkStat[]): Promise<Outcome[]> {
           caseId: c.id,
           run,
           result: null,
-          entry: null,
+          read: null,
+          match: null,
           error: String(error),
         }));
       }
@@ -158,7 +171,7 @@ interface Graded {
 }
 
 function grade(c: EvalCase, outcome: Outcome): Graded {
-  const { result, entry } = outcome;
+  const { result, read, match } = outcome;
   const graded: Graded = {
     outcome,
     tierOk: false,
@@ -168,7 +181,7 @@ function grade(c: EvalCase, outcome: Outcome): Graded {
     claims: 0,
     overruled: [],
   };
-  if (!result || !entry) {
+  if (!result || !read) {
     graded.misses.push(outcome.error ? `failed: ${outcome.error}` : "skipped by the model");
     return graded;
   }
@@ -185,7 +198,7 @@ function grade(c: EvalCase, outcome: Outcome): Graded {
     graded.misses.push(`reason: expected ${c.expect.reason}, got "${reasons}"`);
   }
 
-  const facts = readPostingFacts(entry, jobs.get(c.id)!);
+  const facts = toPostingFacts(read, jobs.get(c.id)!);
   const checks: Array<[string, unknown, unknown]> = [
     ["arrangement", c.expect.arrangement, result.work_arrangement],
     ["contract", c.expect.contract, facts.contractForm],
@@ -217,7 +230,7 @@ function grade(c: EvalCase, outcome: Outcome): Graded {
   }
 
   // The model's met/partial claims, and the ones the evidence check overruled.
-  const raw = normalizeRequirements(entry.requirements);
+  const raw = match ? toRequirements(facts, match) : [];
   raw.forEach((claim: Requirement, i) => {
     if (claim.status === "missing") return;
     graded.claims++;
@@ -252,7 +265,7 @@ function report(graded: Map<string, Graded[]>, stats: ChunkStat[]): string {
   const costed = stats.filter((s) => s.usages.length > 0 && s.usages.every((u) => u.cost != null));
   const cost = costed.reduce((a, s) => a + s.usages.reduce((b, u) => b + (u.cost ?? 0), 0), 0);
   const jobsCosted = costed.reduce((a, s) => a + s.jobs, 0);
-  const repaired = stats.filter((s) => s.usages.length > 1).length;
+  const calls = stats.reduce((a, s) => a + s.usages.length, 0);
   const avgMs = stats.reduce((a, s) => a + s.ms, 0) / Math.max(1, stats.length);
 
   const factFields = ["arrangement", "contract", "years", "level", "work time", "requirement"];
@@ -276,7 +289,7 @@ function report(graded: Map<string, Graded[]>, stats: ChunkStat[]): string {
     `| Same tier in all ${RUNS} runs | ${ratio(stable, graded.size)} |`,
     `| Jobs without an answer (skipped or failed) | ${all.length - answered.length} |`,
     `| Model claims (met/partly met) overruled by the evidence check | ${ratio(overruled.length, claims)} |`,
-    `| Answers that needed a repair (wrong format) | ${ratio(repaired, stats.length)} |`,
+    `| AI calls per chunk (read + match; more = an answer needed a retry) | ${(calls / Math.max(1, stats.length)).toFixed(2)} |`,
     `| Avg. time per chunk (${CHUNK_SIZE} jobs) | ${(avgMs / 1000).toFixed(1)} s |`,
     `| Cost per job | ${jobsCosted ? `$${(cost / jobsCosted).toFixed(5)}` : "–"} |`,
     "",

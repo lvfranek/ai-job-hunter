@@ -23,7 +23,7 @@ const prefs = (overrides: Partial<CandidatePreferences> = {}): CandidatePreferen
   onsite_ok: false,
   excluded_employment_types: [],
   work_time_models: [],
-  experience_years: null,
+  relevant_experience_years: null,
   level: "mid",
   dealbreakers: "",
   own_skills: "Git, React, Next.js, TypeScript, JavaScript, Python, Django, HTML, CSS",
@@ -143,9 +143,9 @@ describe("normalizeRequirements", () => {
 
 describe("toCandidate", () => {
   it('reads "" as not given but keeps 0 years', () => {
-    expect(toCandidate(prefs({ experience_years: 0 })).experienceYears).toBe(0);
+    expect(toCandidate(prefs({ relevant_experience_years: 0 })).experienceYears).toBe(0);
     expect(
-      toCandidate(prefs({ experience_years: "" as unknown as null })).experienceYears,
+      toCandidate(prefs({ relevant_experience_years: "" as unknown as null })).experienceYears,
     ).toBeNull();
   });
 
@@ -271,23 +271,25 @@ describe("computeChance — the complaint that started this", () => {
   const posting = { requiredYears: 3, level: "mid" as const };
 
   it("is Fair with 1 year of experience", () => {
-    const out = judge(posting, { experience_years: 1, level: "junior" });
+    const out = judge(posting, { relevant_experience_years: 1, level: "junior" });
     expect(out.chance).toBe("fair");
-    expect(out.downgrades).toEqual(["Asks 3 years, you have 1 year – at most Fair"]);
+    expect(out.downgrades).toEqual(["Asks 3 years, you have 1 year in this field – at most Fair"]);
   });
 
   it("is Good with 2 years of experience", () => {
-    expect(judge(posting, { experience_years: 2, level: "junior" }).chance).toBe("good");
+    expect(judge(posting, { relevant_experience_years: 2, level: "junior" }).chance).toBe("good");
   });
 
   it("is Low when the posting asks for 4 years", () => {
-    const out = judge({ requiredYears: 4 }, { experience_years: 1 });
+    const out = judge({ requiredYears: 4 }, { relevant_experience_years: 1 });
     expect(out.chance).toBe("low");
-    expect(out.blockers).toEqual(["4 years of experience required – you have 1 year"]);
+    expect(out.blockers).toEqual([
+      "4 years of experience required – you have 1 year in this field",
+    ]);
   });
 
   it("is Low for a senior role below the senior level", () => {
-    const out = judge({ level: "senior" }, { experience_years: 1, level: "junior" });
+    const out = judge({ level: "senior" }, { relevant_experience_years: 1, level: "junior" });
     expect(out.chance).toBe("low");
     expect(out.blockers).toEqual(["Senior role – your level is Junior"]);
   });
@@ -381,7 +383,7 @@ describe("computeChance — blockers", () => {
   it("judges the work, not the title or its programming language", () => {
     // "Solution Architect" can be anything: matching requirements keep it on top.
     expect(judge({ title: "Solution Architect (m/w/d)" }).chance).toBe("very_good");
-    // A language you don't have is an ordinary missing requirement, not a blocker.
+    // A programming language you don't have is a missing must-have like any other.
     const java = judge({
       title: "Java Fullstack Developer (all genders)",
       requirements: [
@@ -392,11 +394,11 @@ describe("computeChance — blockers", () => {
         met("REST APIs"),
       ],
     });
-    expect(java.blockers).toEqual([]);
-    expect(java.chance).toBe("good");
+    expect(java.blockers).toEqual(["Missing must-have: Java"]);
+    expect(java.chance).toBe("low");
   });
 
-  it("blocks a missing language, not a missing qualification", () => {
+  it("blocks a missing language and a missing qualification alike", () => {
     const out = judge({
       requirements: [
         ...ALL_MET,
@@ -404,7 +406,10 @@ describe("computeChance — blockers", () => {
         { text: "German C1", kind: "language", status: "missing" },
       ],
     });
-    expect(out.blockers).toEqual(["Missing language: German C1"]);
+    expect(out.blockers).toEqual([
+      "Missing must-have: Pflegeexamen",
+      "Missing language: German C1",
+    ]);
     const degree = judge({
       requirements: [
         ...ALL_MET,
@@ -413,8 +418,8 @@ describe("computeChance — blockers", () => {
         { text: "B.Sc. Informatik", kind: "qualification", status: "missing", core: true },
       ],
     });
-    expect(degree.blockers).toEqual([]);
-    expect(degree.chance).toBe("good");
+    expect(degree.blockers).toEqual(["Missing must-have: B.Sc. Informatik"]);
+    expect(degree.chance).toBe("low");
   });
 
   it("does not block a partly met language, but it isn't Very good", () => {
@@ -661,13 +666,13 @@ describe("verifyRequirements — the model's claims need proof", () => {
 
 describe("computeChance — caps", () => {
   it("caps a one-year gap at Good and leaves no gap alone", () => {
-    expect(judge({ requiredYears: 2 }, { experience_years: 1 }).chance).toBe("good");
-    expect(judge({ requiredYears: 1 }, { experience_years: 0 }).chance).toBe("good");
-    expect(judge({ requiredYears: 2 }, { experience_years: 2 }).chance).toBe("very_good");
+    expect(judge({ requiredYears: 2 }, { relevant_experience_years: 1 }).chance).toBe("good");
+    expect(judge({ requiredYears: 1 }, { relevant_experience_years: 0 }).chance).toBe("good");
+    expect(judge({ requiredYears: 2 }, { relevant_experience_years: 2 }).chance).toBe("very_good");
   });
 
   it("rounds a partial year of gap up", () => {
-    expect(judge({ requiredYears: 2 }, { experience_years: 0.5 }).chance).toBe("fair");
+    expect(judge({ requiredYears: 2 }, { relevant_experience_years: 0.5 }).chance).toBe("fair");
   });
 
   it("skips the gap rule without the candidate's experience", () => {
@@ -680,7 +685,7 @@ describe("computeChance — caps", () => {
     expect(out.chance).toBe("fair");
     expect(out.downgrades).toEqual(["Mid-level role, above your level – at most Fair"]);
     expect(
-      judge({ level: "mid", requiredYears: 2 }, { ...junior, experience_years: 1 }).chance,
+      judge({ level: "mid", requiredYears: 2 }, { ...junior, relevant_experience_years: 1 }).chance,
     ).toBe("good");
   });
 
@@ -721,16 +726,17 @@ describe("computeChance — caps", () => {
   it("never raises a tier and lists every cap that applies", () => {
     const out = judge(
       {
-        requirements: [met("A"), missing("B"), met("C"), met("D"), missing("E")],
+        requirements: [met("A"), partial("B"), met("C"), met("D"), partial("E")],
         taskFit: "adjacent",
         requiredYears: 2,
+        proposedChance: "fair",
       },
-      { experience_years: 1 },
+      { relevant_experience_years: 1 },
     );
     expect(out.chance).toBe("fair");
     expect(out.downgrades).toEqual([
-      "Asks 2 years, you have 1 year – at most Good",
-      "2 must-haves are not fully met – at most Good",
+      "Asks 2 years, you have 1 year in this field – at most Good",
+      "2 must-haves are only partly met – at most Good",
       "Tasks only partly match your experience – at most Good",
     ]);
   });
@@ -738,7 +744,7 @@ describe("computeChance — caps", () => {
   it("lets the model's own tier lower the result, never raise it", () => {
     expect(judge({ proposedChance: "fair" }).chance).toBe("fair");
     expect(
-      judge({ proposedChance: "very_good", requirements: [...ALL_MET, missing("X")] }).chance,
+      judge({ proposedChance: "very_good", requirements: [...ALL_MET, partial("X")] }).chance,
     ).toBe("good");
   });
 });
@@ -812,12 +818,11 @@ describe("checkBlockers — the new preferences", () => {
     expect(judge({ degreeRequired: "master" }).chance).toBe("very_good");
   });
 
-  it("compares required years with the years in the field when given", () => {
-    const p = { experience_years: 5, relevant_experience_years: 1 };
-    expect(judge({ requiredYears: 3 }, p).downgrades).toEqual([
+  it("compares required years with the years in the field", () => {
+    expect(judge({ requiredYears: 3 }, { relevant_experience_years: 1 }).downgrades).toEqual([
       "Asks 3 years, you have 1 year in this field – at most Fair",
     ]);
-    expect(judge({ requiredYears: 3 }, { experience_years: 5 }).chance).toBe("very_good");
+    expect(judge({ requiredYears: 3 }, { relevant_experience_years: 5 }).chance).toBe("very_good");
   });
 
   it("blocks a language the profile clearly lacks before the model is asked", () => {

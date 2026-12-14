@@ -18,7 +18,7 @@ export type CandidateProfile = Pick<
   | "own_skills"
   | "basic_skills"
   | "spoken_languages"
-  | "experience_years"
+  | "relevant_experience_years"
   | "level"
   | "dealbreakers"
   | "remote_ok"
@@ -36,7 +36,7 @@ export const CANDIDATES: Record<CandidateId, CandidateProfile> = {
       "Full Stack Entwickler",
     basic_skills: "n8n, Docker",
     spoken_languages: "Deutsch: Muttersprache C2, Englisch: Verhandlungssicher C1",
-    experience_years: 2,
+    relevant_experience_years: 2,
     level: "junior",
     dealbreakers: "Kundenakquise, Vertrieb",
     remote_ok: true,
@@ -56,7 +56,7 @@ export const CANDIDATES: Record<CandidateId, CandidateProfile> = {
       "Rechnungsprüfung, Kundenservice, Terminkoordination, Korrespondenz, SAP",
     basic_skills: "Lexware, Personalverwaltung",
     spoken_languages: "Deutsch Muttersprache, Englisch B1",
-    experience_years: 4,
+    relevant_experience_years: 4,
     level: "mid",
     dealbreakers: "Schichtarbeit, Kaltakquise",
     remote_ok: true,

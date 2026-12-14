@@ -44,7 +44,7 @@ const prefs: CandidatePreferences = {
   onsite_ok: false,
   excluded_employment_types: [],
   work_time_models: [],
-  experience_years: 1,
+  relevant_experience_years: 1,
   level: "junior",
   dealbreakers: "",
   own_skills: "React, TypeScript, CSS",
@@ -91,9 +91,16 @@ const read: PostingRead = {
 const match: PostingMatch = {
   job_id: "1",
   requirements: [
-    { index: 1, status: "met", evidence: "React", specific: true, core: true },
-    { index: 2, status: "met", evidence: "TypeScript", specific: true, core: true },
-    { index: 3, status: "met", evidence: "CSS", specific: true, core: false },
+    { index: 1, status: "met", evidence: "React", specific: true, core: true, everyday: false },
+    {
+      index: 2,
+      status: "met",
+      evidence: "TypeScript",
+      specific: true,
+      core: true,
+      everyday: false,
+    },
+    { index: 3, status: "met", evidence: "CSS", specific: true, core: false, everyday: false },
   ],
   task_fit: "same",
   main_activity: "building web frontends",
@@ -126,12 +133,20 @@ describe("judgePosting", () => {
       {
         requirements: [
           ...match.requirements.slice(0, 2),
-          { index: 3, status: "missing", evidence: null, specific: true, core: false },
+          {
+            index: 3,
+            status: "missing",
+            evidence: null,
+            specific: true,
+            core: false,
+            everyday: false,
+          },
         ],
       },
     );
-    expect(missing.chance).toBe("good");
-    expect(missing.downgrades).toContain("A must-have is not fully met – at most Good");
+    // A must-have the profile doesn't cover rules the job out.
+    expect(missing.chance).toBe("low");
+    expect(missing.blocker).toBe("Missing must-have: CSS");
   });
 
   it("doesn't believe a skill the profile doesn't show", () => {
@@ -140,12 +155,19 @@ describe("judgePosting", () => {
       {
         requirements: [
           ...match.requirements,
-          { index: 4, status: "met", evidence: "Kubernetes", specific: true, core: false },
+          {
+            index: 4,
+            status: "met",
+            evidence: "Kubernetes",
+            specific: true,
+            core: false,
+            everyday: false,
+          },
         ],
       },
     );
     expect(out.requirements[3].status).toBe("missing");
-    expect(out.chance).toBe("good");
+    expect(out.chance).toBe("low");
   });
 
   it("counts a must-have the model skipped as missing", () => {
@@ -174,23 +196,47 @@ describe("judgePosting", () => {
     expect(judgePosting(job, read, null, toCandidate(prefs))).toBeNull();
   });
 
-  it("blocks a must-have from the don't-have list, never a nice-to-have", () => {
+  it("rules a job out when a must-have is in neither list, and names it", () => {
     const out = judge(
       { must_have: [...read.must_have, { any_of: ["Kubernetes"], kind: "skill" }] },
-      {},
-      { lacking_skills: "Kubernetes, SAP" },
+      {
+        requirements: [
+          ...match.requirements,
+          {
+            index: 4,
+            status: "missing",
+            evidence: null,
+            specific: true,
+            core: false,
+            everyday: false,
+          },
+        ],
+      },
     );
-    expect(out.blocker).toBe("Requires Kubernetes – on your list of skills you don't have");
-    // Kubernetes as a nice-to-have (the default read) is fine.
-    expect(judge({}, {}, { lacking_skills: "Kubernetes" }).chance).toBe("very_good");
+    expect(out.chance).toBe("low");
+    expect(out.blocker).toBe("Missing must-have: Kubernetes");
+    expect(out.reasoning).toBe(
+      "React and TypeScript fit. Biggest gap: Missing must-have: Kubernetes.",
+    );
   });
 
-  it("only blocks a must-have with alternatives when every one is lacking", () => {
-    const javaOrKotlin = { must_have: [{ any_of: ["Java", "Kotlin"], kind: "skill" as const }] };
-    expect(judge(javaOrKotlin, {}, { lacking_skills: "Java" }).blocker).toBeNull();
-    expect(judge(javaOrKotlin, {}, { lacking_skills: "Java, Kotlin" }).blocker).toBe(
-      "Requires Java or Kotlin – on your list of skills you don't have",
+  it("never counts an everyday skill as a gap", () => {
+    const out = judge(
+      { must_have: [...read.must_have, { any_of: ["MS Office"], kind: "skill" }] },
+      {
+        requirements: [
+          ...match.requirements,
+          { index: 4, status: "met", evidence: null, specific: true, core: false, everyday: true },
+        ],
+      },
     );
+    expect(out.requirements[3].status).toBe("met");
+    expect(out.chance).toBe("very_good");
+  });
+
+  it("ignores nice-to-haves, wherever the profile stands on them", () => {
+    // Kubernetes is only a nice-to-have in the default read.
+    expect(judge().chance).toBe("very_good");
   });
 
   it("names the candidate's own dealbreaker item the model says applies", () => {

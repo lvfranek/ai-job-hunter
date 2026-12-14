@@ -6,7 +6,6 @@ import { normalizeBlockText } from "@/lib/text-format";
 import {
   namesOfficePresence,
   onlyHomeOfficePossible,
-  applyLackingSkills,
   ARRANGEMENTS,
   checkBlockers,
   computeChance,
@@ -20,7 +19,6 @@ import {
   WORK_TIMES,
   type Candidate,
   type ChanceResult,
-  lackingMustHave,
   languageStatus,
   type MustHave,
   type PostingFacts,
@@ -357,16 +355,11 @@ function orNone(value: string | null | undefined, fallback: string): string {
 }
 
 function candidateProfile(preferences: Preferences): string {
-  const relevant = preferences.relevant_experience_years;
   return `Level: ${LEVEL_LABELS[preferences.level] ?? "mid-level"}
-Years of professional experience: ${preferences.experience_years ?? "not stated"}${
-    relevant !== null && relevant !== undefined
-      ? `\nYears in the kind of work they are looking for: ${relevant}`
-      : ""
-  }
+Years in the kind of work they are looking for: ${preferences.relevant_experience_years ?? "not stated"}
 What they bring — strong (tools, experience, degrees, licences): ${orNone(preferences.own_skills, "not listed")}
 What they bring — basics: ${orNone(preferences.basic_skills, "none listed")}
-What they do NOT have (never count these as met): ${orNone(preferences.lacking_skills, "none listed")}
+Anything not in these two lists, they can't do.
 Spoken languages: ${orNone(preferences.spoken_languages, "not stated")}
 
 Dealbreakers — what they never want:
@@ -403,14 +396,18 @@ ${candidateProfile(preferences)}
 
 - requirements: one entry per numbered must-have, with its number as "index":
     - status, judged ONLY from the profile above:
-        - "met": the strong list names it or an obvious equivalent (React.js ↔
-          React, MS Office ↔ Excel, Kundenberatung ↔ customer service). For
-          alternatives ("Java or Kotlin") one of them is enough.
+        - "met": the strong list names it, a synonym, a translation or a
+          more specific entry of it (React.js ↔ React, Postgres ↔
+          PostgreSQL, AI Agents ↔ KI-Agenten, Kundenberatung ↔ customer
+          service, "Python" for "a programming language"). For alternatives
+          ("Java or Kotlin") one of them is enough.
         - "partial": only a basic or neighbouring version — listed under
           "basics", a closely related entry (Vue for React), a language one
           level below the one asked for.
-        - "missing": nothing related in the profile, or it is on the "do NOT
-          have" list. Being able to learn it is NOT evidence.
+        - "missing": neither list covers it. Anything not in the lists the
+          candidate can't do; being able to learn it is NOT evidence. A
+          missing must-have rules the job out, so check synonyms and
+          translations carefully before answering "missing".
       A general requirement ("Software engineering", "Kundenberatung") is
       judged against the WHOLE profile, across languages (German ↔ English).
       A requirement in a neighbouring but different field is NOT met by
@@ -425,6 +422,10 @@ ${candidateProfile(preferences)}
       certificate or degree; false for a general ability or kind of
       experience.
     - core: true for the 2-4 requirements the role is built around.
+    - everyday: true only for skills practically every applicant has —
+      MS Office, Word, Excel basics, Teams, Outlook, e-mail, internet,
+      "PC-Kenntnisse". These are never a gap: status "met". false for
+      everything else.
 Years of experience, level, degree, location and contract are checked
 separately — do not judge them here, and leave them out of chance and
 biggest_gap.
@@ -437,15 +438,18 @@ biggest_gap.
       the same.
 - biggest_gap: the single biggest skill or work gap, as a short English
   phrase ("No Kubernetes experience", "Different field: data science", "Only
-  basics in Docker"). Never empty: if everything fits, name the weakest point.
+  basics in Docker"). A missing must-have always comes first ("Missing
+  must-have: Kubernetes"). Never empty: if everything fits, name the weakest
+  point.
 - chance, from the must-haves and task_fit only:
+    - "low": any must-have missing, or task_fit "different".
     - "very_good": EVERY must-have met and task_fit "same".
-    - "good": at most one must-have missing, or some only partly met; task_fit
-      "same" or "adjacent".
-    - "fair": two or more must-haves missing but at least half met, or
-      task_fit "adjacent" with gaps.
-    - "low": more than half of the must-haves missing, or task_fit
-      "different".
+    - "good": every must-have at least partly met; task_fit "same" or
+      "adjacent".
+    - "fair": every must-have at least partly met, but several only partly,
+      or neighbouring work with gaps.
+  Nice-to-haves never make a job "low"; missing several may lower it one
+  step at most.
 - reasoning: ONE English sentence, at most 25 words, addressing the
   candidate as "you": what fits best. No verdict; the gap goes in
   biggest_gap.
@@ -491,6 +495,7 @@ const RequirementMatch = z.object({
   evidence: z.string().nullable(),
   specific: z.boolean(),
   core: z.boolean(),
+  everyday: z.boolean(),
 });
 
 const PostingMatch = z.object({
@@ -571,6 +576,7 @@ export function toRequirements(facts: PostingFacts, match: PostingMatch): Requir
         evidence: checked?.evidence ?? null,
         specific: checked?.specific ?? true,
         core: checked?.core ?? false,
+        ...(checked?.everyday ? { everyday: true } : {}),
       };
     }),
   );
@@ -608,9 +614,7 @@ export function blockedResult(
             : null;
       return status ? [{ text, kind: m.kind, status, specific: false }] : [];
     }
-    return lackingMustHave(m, candidate.lackingSkills)
-      ? [{ text, kind: m.kind, status: "missing" as const, specific: true }]
-      : [];
+    return [];
   });
   return {
     job_id: job.id,
@@ -642,6 +646,17 @@ function hitDealbreaker(match: PostingMatch, candidate: Candidate): string | nul
   return hit ? items[hit.index - 1] : null;
 }
 
+/**
+ * The biggest gap: a must-have the profile doesn't cover always comes first,
+ * as the code checked it — the model may have counted it as met.
+ */
+function gapOf(requirements: Requirement[], modelGap: string): string {
+  const missing = requirements.filter((r) => r.status === "missing" && r.kind !== "language");
+  return missing.length > 0
+    ? `Missing must-have: ${missing.map((r) => r.text).join(", ")}`
+    : modelGap;
+}
+
 /** A matched job: the checked checklist, the rules' caps and the model's proposal → the tier. */
 export function matchedResult(
   job: Pick<DbJob, "id">,
@@ -649,10 +664,7 @@ export function matchedResult(
   match: PostingMatch,
   candidate: Candidate,
 ): ChanceResult {
-  const requirements = applyLackingSkills(
-    verifyRequirements(toRequirements(facts, match), candidate),
-    candidate.lackingSkills,
-  );
+  const requirements = verifyRequirements(toRequirements(facts, match), candidate);
   const full: PostingFacts = {
     ...facts,
     requirements,
@@ -670,7 +682,7 @@ export function matchedResult(
     work_location: workLocationOf(full, verdict.workLocation),
     work_arrangement: full.arrangement,
     blocker: verdict.blockers.length > 0 ? verdict.blockers.join("; ") : null,
-    reasoning: withGap(match.reasoning, match.biggest_gap),
+    reasoning: withGap(match.reasoning, gapOf(requirements, match.biggest_gap)),
   };
 }
 

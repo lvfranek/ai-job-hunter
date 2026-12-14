@@ -26,16 +26,14 @@ export interface Preferences {
   id: string;
   user_id: string;
   // What they bring — the ONLY source the AI checks a posting's must-haves and
-  // tasks against. Chips on the page, stored comma-separated.
+  // tasks against: anything not listed, they can't do. Chips on the page,
+  // stored comma-separated.
   own_skills: string; // strong: tools, experience, degrees, licences (counts as met)
   basic_skills: string; // basics (count as partly met)
-  // Skills they know they don't have. As a posting's must-have: Low. As a
-  // nice-to-have: no effect. Chips, stored comma-separated.
-  lacking_skills: string;
   spoken_languages: string; // e.g. "German native, English C1"
   // Experience — applied in code (scoring-rules.ts), never left to the model.
-  experience_years: number | null; // years of professional experience
-  // Years in the kind of work they're looking for; null = same as experience_years.
+  // Years in the kind of work they're looking for — what a posting's required
+  // years are compared with.
   relevant_experience_years: number | null;
   // none | ausbildung | bachelor | master; null = not stated, degrees aren't checked.
   highest_degree: string | null;

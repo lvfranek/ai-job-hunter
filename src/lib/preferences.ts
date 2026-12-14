@@ -32,9 +32,7 @@ export type PreferencesInput = Omit<Preferences, "id" | "user_id" | "created_at"
 export const DEFAULT_PREFERENCES: PreferencesInput = {
   own_skills: "",
   basic_skills: "",
-  lacking_skills: "",
   spoken_languages: "",
-  experience_years: null,
   relevant_experience_years: null,
   highest_degree: null,
   level: DEFAULT_LEVEL,
@@ -136,9 +134,7 @@ export function normalizePreferences(raw: unknown): PreferencesInput {
   return {
     own_skills: skills(body.own_skills),
     basic_skills: skills(body.basic_skills),
-    lacking_skills: skills(body.lacking_skills),
     spoken_languages: text(body.spoken_languages),
-    experience_years: years(body.experience_years),
     relevant_experience_years: years(body.relevant_experience_years),
     highest_degree: optionOrNull(body.highest_degree, DEGREE_OPTIONS),
     level: level ?? DEFAULT_LEVEL,

@@ -489,10 +489,8 @@ export const demoPreferences: Preferences = {
     "React, TypeScript, JavaScript, Next.js, Node.js, Tailwind CSS, Git, PostgreSQL, Figma, " +
     "Storybook, Design systems, Web accessibility, Frontend testing, B.Sc. Media Informatics",
   basic_skills: "Vue, Docker, AWS, GitHub Actions, React Native",
-  lacking_skills: "",
   spoken_languages: "German native, English C1",
-  experience_years: 4,
-  relevant_experience_years: null,
+  relevant_experience_years: 4,
   highest_degree: null,
   level: "mid",
   dealbreakers:

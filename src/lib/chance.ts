@@ -75,6 +75,11 @@ export interface Requirement {
    * specific ones need a quote that names them; missing counts as true.
    */
   specific?: boolean;
+  /**
+   * An everyday skill practically everyone has (MS Office, Teams, e-mail):
+   * never a gap, so it needs no proof from the profile.
+   */
+  everyday?: boolean;
 }
 
 export const REQUIREMENT_STATUSES: RequirementStatus[] = ["met", "partial", "missing"];

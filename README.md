@@ -39,11 +39,13 @@ flowchart LR
   days make it hybrid.
 - **Step 2** is plain code: work model (remote / hybrid / on-site), the cities you'd commute to
   (never for remote jobs), remote jobs limited to another country, contract form, working time,
-  senior roles, required years, a mandatory degree, skills on your "don't have" list, languages.
+  senior roles, required years (in the field), a mandatory degree, languages.
 - **Step 3** only runs for jobs nothing ruled out. If the model says you know Kubernetes, it has
-  to quote the line in your profile that proves it; code checks that quote word for word. Very
-  good needs every must-have met; any gap caps the job at Good. The model's tier can only lower
-  the result, never raise it.
+  to quote the line in your profile that proves it; code checks that quote word for word. What
+  isn't in your Strong or Basics list you can't do: a must-have neither covers makes the job Low
+  (synonyms and translations count, everyday skills like MS Office never count against you). Very
+  good needs every must-have in your Strong list. The model's tier can only lower the result,
+  never raise it.
 
 ## Evaluation
 

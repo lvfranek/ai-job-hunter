@@ -56,12 +56,24 @@ describe("normalizePreferences", () => {
   });
 
   it('parses years: "" is not given, 0 stays 0, nonsense is dropped', () => {
-    expect(normalizePreferences({ experience_years: "" }).experience_years).toBeNull();
-    expect(normalizePreferences({ experience_years: 0 }).experience_years).toBe(0);
-    expect(normalizePreferences({ experience_years: "1.5" }).experience_years).toBe(1.5);
-    expect(normalizePreferences({ experience_years: -2 }).experience_years).toBeNull();
-    expect(normalizePreferences({ experience_years: "abc" }).experience_years).toBeNull();
-    expect(normalizePreferences({ experience_years: 99 }).experience_years).toBe(50);
+    expect(
+      normalizePreferences({ relevant_experience_years: "" }).relevant_experience_years,
+    ).toBeNull();
+    expect(normalizePreferences({ relevant_experience_years: 0 }).relevant_experience_years).toBe(
+      0,
+    );
+    expect(
+      normalizePreferences({ relevant_experience_years: "1.5" }).relevant_experience_years,
+    ).toBe(1.5);
+    expect(
+      normalizePreferences({ relevant_experience_years: -2 }).relevant_experience_years,
+    ).toBeNull();
+    expect(
+      normalizePreferences({ relevant_experience_years: "abc" }).relevant_experience_years,
+    ).toBeNull();
+    expect(normalizePreferences({ relevant_experience_years: 99 }).relevant_experience_years).toBe(
+      50,
+    );
   });
 
   it("keeps only known options", () => {
@@ -89,20 +101,17 @@ describe("normalizePreferences", () => {
 
   it("leaves the new checks off unless they're set", () => {
     expect(normalizePreferences({})).toMatchObject({
-      lacking_skills: "",
       highest_degree: null,
       relevant_experience_years: null,
       remote_country: null,
     });
     expect(
       normalizePreferences({
-        lacking_skills: ["Kubernetes", " SAP "],
         highest_degree: "bachelor",
         relevant_experience_years: "1.5",
         remote_country: "AT",
       }),
     ).toMatchObject({
-      lacking_skills: "Kubernetes, SAP",
       highest_degree: "bachelor",
       relevant_experience_years: 1.5,
       remote_country: "AT",

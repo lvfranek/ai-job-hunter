@@ -27,7 +27,7 @@ import type { Preferences } from "@/lib/types";
  * the next run — otherwise a fix here would only ever reach newly scraped jobs.
  * Bump it whenever a change should re-score existing jobs.
  */
-export const SCORING_VERSION = 13;
+export const SCORING_VERSION = 14;
 
 export type WorkArrangement = "remote" | "hybrid" | "onsite";
 export type PostingLevel = "junior" | "mid" | "senior";
@@ -177,6 +177,7 @@ export function normalizeRequirements(raw: unknown): Requirement[] {
       core: entry.core === true && requirements.filter((r) => r.core).length < MAX_CORE,
       // Older answers have no flag; they get the strict check.
       specific: entry.specific !== false,
+      ...(entry.everyday === true ? { everyday: true } : {}),
     });
     if (requirements.length === MAX_REQUIREMENTS) break;
   }
@@ -221,9 +222,17 @@ export function sharesWord(requirement: string, evidence: string): boolean {
       .split(" ")
       .filter((w) => w.length >= 2 && !EVIDENCE_FILLER.has(w));
   const asked = words(requirement);
+  // A shared start of five letters covers translations and short forms:
+  // "AI Agents" ↔ "KI-Agenten", "Postgres" ↔ "PostgreSQL".
+  const sameStem = (a: string, e: string) =>
+    a.length >= 5 && e.length >= 5 && a.slice(0, 5) === e.slice(0, 5);
   return words(evidence).some((e) =>
     asked.some(
-      (a) => a === e || (e.length >= 3 && a.includes(e)) || (a.length >= 3 && e.includes(a)),
+      (a) =>
+        a === e ||
+        (e.length >= 3 && a.includes(e)) ||
+        (a.length >= 3 && e.includes(a)) ||
+        sameStem(a, e),
     ),
   );
 }
@@ -267,6 +276,9 @@ export function verifyRequirements(
   candidate: Candidate,
 ): Requirement[] {
   return requirements.map((requirement) => {
+    if (requirement.everyday && requirement.kind !== "language") {
+      return { ...requirement, status: "met", evidence: null };
+    }
     if (requirement.kind === "language") {
       const status = languageStatus(requirement.text, candidate.languages);
       if (status !== null && status !== requirement.status) {
@@ -483,19 +495,14 @@ export type CandidatePreferences = Pick<
   | "onsite_ok"
   | "excluded_employment_types"
   | "work_time_models"
-  | "experience_years"
+  | "relevant_experience_years"
   | "level"
   | "dealbreakers"
   | "own_skills"
   | "basic_skills"
   | "spoken_languages"
 > &
-  Partial<
-    Pick<
-      Preferences,
-      "lacking_skills" | "highest_degree" | "relevant_experience_years" | "remote_country"
-    >
-  >;
+  Partial<Pick<Preferences, "highest_degree" | "remote_country">>;
 
 /** Whether hybrid or on-site work is fine at all — the commute cities only count then. */
 export function isOfficeOk(prefs: Pick<Preferences, "hybrid_ok" | "onsite_ok">): boolean {
@@ -511,14 +518,12 @@ export interface Candidate {
   remoteCountry: string | null;
   /** Their highest degree; null = not stated, degrees aren't checked. */
   degree: Degree | null;
-  /** Normalised skills they say they don't have: a must-have naming one rules the job out. */
-  lackingSkills: string[];
+
   excludedContracts: ExcludableContract[];
   /** vollzeit | teilzeit | minijob; empty = every working time is fine. */
   workTimes: string[];
+  /** Years in the kind of work they're looking for — what a posting's required years mean. */
   experienceYears: number | null;
-  /** Years in the kind of work they're looking for; null = same as experienceYears. */
-  relevantYears: number | null;
   /** The level they picked; jobs above it are held back. */
   level: PostingLevel;
   hasDealbreakers: boolean;
@@ -556,47 +561,6 @@ export function dealbreakerItems(text: string | null | undefined): string[] {
     .slice(0, 20);
 }
 
-function lackingSkillList(text: string | null | undefined): string[] {
-  return (text ?? "")
-    .split(/[,;\n]+/)
-    .map(normalizeEvidence)
-    .filter((s) => s.length > 0);
-}
-
-/** Whether `phrase` appears in `text` as whole words ("go" in "go backend", not in "google"). */
-function containsPhrase(text: string, phrase: string): boolean {
-  return ` ${normalizeEvidence(text)} `.includes(` ${phrase} `);
-}
-
-/** The lacking skill an option names, if any. */
-function lackingIn(option: string, lacking: string[]): string | null {
-  return lacking.find((skill) => containsPhrase(option, skill)) ?? null;
-}
-
-/**
- * A must-have every option of which is on the candidate's "don't have" list:
- * "Kubernetes" blocks, "Java or Kotlin" only when both are listed.
- */
-export function lackingMustHave(mustHave: MustHave, lacking: string[]): string | null {
-  if (lacking.length === 0 || mustHave.kind === "language" || mustHave.anyOf.length === 0) {
-    return null;
-  }
-  const hits = mustHave.anyOf.map((option) => lackingIn(option, lacking));
-  return hits.every(Boolean) ? mustHave.anyOf.join(" or ") : null;
-}
-
-/** A checked requirement naming only skills the candidate says they lack is missing, whatever the model said. */
-export function applyLackingSkills(requirements: Requirement[], lacking: string[]): Requirement[] {
-  if (lacking.length === 0) return requirements;
-  return requirements.map((r) => {
-    if (r.kind === "language") return r;
-    const options = r.text.split(/\s+(?:or|oder)\s+|\s*\/\s*/i);
-    return options.every((o) => lackingIn(o, lacking))
-      ? { ...r, status: "missing", evidence: null }
-      : r;
-  });
-}
-
 function yearsOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const years = Number(value);
@@ -612,13 +576,11 @@ export function toCandidate(prefs: CandidatePreferences, homes: Home[] = []): Ca
     onsiteOk: prefs.onsite_ok !== false,
     remoteCountry: textOrNull(prefs.remote_country)?.toUpperCase() ?? null,
     degree: pick(prefs.highest_degree, CANDIDATE_DEGREES),
-    lackingSkills: lackingSkillList(prefs.lacking_skills),
     excludedContracts: (prefs.excluded_employment_types ?? []).filter(
       (c): c is ExcludableContract => c in CONTRACT_IN_TITLE,
     ),
     workTimes: prefs.work_time_models ?? [],
-    experienceYears: yearsOrNull(prefs.experience_years),
-    relevantYears: yearsOrNull(prefs.relevant_experience_years),
+    experienceYears: yearsOrNull(prefs.relevant_experience_years),
     level: pick(prefs.level, LEVELS) ?? "mid",
     hasDealbreakers: Boolean(prefs.dealbreakers?.trim()),
     dealbreakerItems: dealbreakerItems(prefs.dealbreakers),
@@ -927,14 +889,15 @@ export function checkBlockers(facts: PostingFacts, candidate: Candidate): Blocke
 
   // ---- experience ----
   // Years the posting states always win over its level label, so the same gap
-  // is never counted twice; a senior blocker already says it all. Compared with
-  // the years in this kind of work when the candidate gave them.
+  // is never counted twice; a senior blocker already says it all. A posting's
+  // years mean experience in its field, so they're compared with the years
+  // in the work the candidate is looking for.
   const required = facts.requiredYears;
-  const have = candidate.relevantYears ?? candidate.experienceYears;
+  const have = candidate.experienceYears;
   if (!seniorBlocked) {
     if (required !== null && have !== null) {
       const gap = Math.ceil(required - have);
-      const haveText = `you have ${years(have)}${candidate.relevantYears !== null ? " in this field" : ""}`;
+      const haveText = `you have ${years(have)} in this field`;
       if (gap >= 3) blockers.push(`${years(required)} of experience required – ${haveText}`);
       else if (gap === 2) limitTo("fair", `Asks ${years(required)}, ${haveText}`);
       else if (gap === 1) limitTo("good", `Asks ${years(required)}, ${haveText}`);
@@ -972,13 +935,6 @@ export function checkBlockers(facts: PostingFacts, candidate: Candidate): Blocke
     }
   }
 
-  // ---- skills the candidate says they don't have ----
-  // As a must-have it rules the job out; as a nice-to-have it doesn't matter.
-  for (const mustHave of facts.mustHaves ?? []) {
-    const lacking = lackingMustHave(mustHave, candidate.lackingSkills);
-    if (lacking) blockers.push(`Requires ${lacking} – on your list of skills you don't have`);
-  }
-
   return { blockers, downgrades, ceiling, distanceKm, workLocation };
 }
 
@@ -995,11 +951,17 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     downgrades.push(`${reason} – ${cap(tier)}`);
   };
 
-  // A spoken language can't be learned on the job.
+  // What isn't in the profile (Strong or Basics), the candidate can't do: a
+  // must-have it doesn't cover rules the job out. Only nice-to-haves are
+  // negotiable, and they never reach this list. A spoken language can't be
+  // learned on the job either.
   for (const requirement of facts.requirements) {
-    if (requirement.status === "missing" && requirement.kind === "language") {
-      blockers.push(`Missing language: ${requirement.text}`);
-    }
+    if (requirement.status !== "missing") continue;
+    blockers.push(
+      requirement.kind === "language"
+        ? `Missing language: ${requirement.text}`
+        : `Missing must-have: ${requirement.text}`,
+    );
   }
 
   // The model only names a dealbreaker; it counts only if the candidate wrote any.
@@ -1007,12 +969,13 @@ export function computeChance(facts: PostingFacts, candidate: Candidate): Chance
     blockers.push(`Dealbreaker: ${facts.dealbreaker}`);
   }
 
-  // Every must-have met, or it isn't Very good.
-  const gaps = facts.requirements.filter((r) => r.status !== "met");
+  // Every must-have fully met, or it isn't Very good: one only covered by
+  // the basics holds it at Good.
+  const gaps = facts.requirements.filter((r) => r.status === "partial");
   if (gaps.length > 0) {
     limitTo(
       "good",
-      `${gaps.length === 1 ? "A must-have is" : `${gaps.length} must-haves are`} not fully met`,
+      `${gaps.length === 1 ? "A must-have is" : `${gaps.length} must-haves are`} only partly met`,
     );
   }
 

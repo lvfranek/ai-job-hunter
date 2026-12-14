@@ -16,7 +16,7 @@ const prefs: CandidatePreferences = {
   onsite_ok: true,
   excluded_employment_types: ["werkstudent", "praktikum", "ausbildung"],
   work_time_models: [],
-  experience_years: 2,
+  relevant_experience_years: 2,
   level: "junior",
   dealbreakers: "Kundenakquise, Vertrieb",
   own_skills:
@@ -98,6 +98,7 @@ function score(
       evidence: r.evidence,
       specific: true,
       core: false,
+      everyday: false,
     })),
     task_fit: answer.task_fit ?? "same",
     main_activity: "building web frontends",

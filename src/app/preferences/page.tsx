@@ -34,9 +34,7 @@ import { useDirtyGuard } from "@/lib/unsaved-changes";
 interface PreferencesForm {
   own_skills: string[];
   basic_skills: string[];
-  lacking_skills: string[];
   spoken_languages: string;
-  experience_years: string;
   relevant_experience_years: string;
   highest_degree: string;
   level: string;
@@ -54,8 +52,6 @@ const DEFAULTS: PreferencesForm = {
   ...DEFAULT_PREFERENCES,
   own_skills: [],
   basic_skills: [],
-  lacking_skills: [],
-  experience_years: "",
   relevant_experience_years: "",
   highest_degree: "",
   remote_country: "",
@@ -174,9 +170,7 @@ function toForm(data: Record<string, unknown>): PreferencesForm {
   return {
     own_skills: toChips(text(data.own_skills)),
     basic_skills: toChips(text(data.basic_skills)),
-    lacking_skills: toChips(text(data.lacking_skills)),
     spoken_languages: text(data.spoken_languages),
-    experience_years: yearsText(data.experience_years),
     relevant_experience_years: yearsText(data.relevant_experience_years),
     highest_degree: DEGREE_OPTIONS.includes(text(data.highest_degree))
       ? text(data.highest_degree)
@@ -236,22 +230,25 @@ function HowRatingsWork() {
   const steps = [
     "The AI reads the whole posting on its own: what's required and what's only nice to have, years, degree, and whether it's remote, hybrid or on-site. The posting's text counts, not its label.",
     "Your settings are checked against that. Anything that rules the job out makes it Low right away.",
-    "Only then does the AI compare the required skills with your profile and pick a rating. The rules can only lower it, and every rating names your biggest gap.",
+    "Only then does the AI compare the required skills with your Strong and Basics lists. A required skill that's in neither makes the job Low; nice-to-haves never do. The rules can only lower the AI's rating, and every rating names your biggest gap.",
   ];
 
   const tiers: [Chance, string][] = [
     [
       "very_good",
-      "You meet every must-have, it's your kind of work, and it asks at most a little more experience than you have.",
+      "Every must-have is in your Strong list, it's your kind of work, and it asks no more years than you have.",
     ],
     [
       "good",
-      "Your kind of work, with one gap: a must-have missing or only partly there, a year less experience, or remote not certain.",
+      "Every must-have covered, but some only by your Basics, a year less experience than asked, or remote not certain.",
     ],
-    ["fair", "Several gaps, or neighbouring work. Still possible."],
+    [
+      "fair",
+      "Every must-have covered, but several only by your Basics, or two years less experience than asked. Still possible.",
+    ],
     [
       "low",
-      "Ruled out: a work model or place you don't accept, remote only from another country, a contract form or working time you don't accept, a senior role, far too few years, a required degree you don't have, a skill on your \"don't have\" list, a language, a dealbreaker. Or most must-haves missing.",
+      "Ruled out: a work model or place you don't accept, remote only from another country, a contract form or working time you don't accept, a senior role, far too few years, a required degree you don't have, a required skill that's in neither of your lists, a language, a dealbreaker, or a different kind of work.",
     ],
   ];
 
@@ -431,9 +428,8 @@ export default function PreferencesPage() {
     setError(null);
     if (form.own_skills.length === 0)
       return setError("Add at least one strong skill — the AI needs something to compare with");
-    if (!form.experience_years.trim())
-      return setError("Add your years of work experience (0 is fine)");
-    if (!isYears(form.experience_years)) return setError("Years must be a number, e.g. 1 or 1.5");
+    if (!form.relevant_experience_years.trim())
+      return setError("Add your years in the work you're looking for (0 is fine)");
     if (!isYears(form.relevant_experience_years))
       return setError("Years must be a number, e.g. 1 or 1.5");
     if (!form.remote_ok && !form.hybrid_ok && !form.onsite_ok)
@@ -449,7 +445,6 @@ export default function PreferencesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
-          experience_years: form.experience_years.replace(",", "."),
           relevant_experience_years: form.relevant_experience_years.replace(",", "."),
           highest_degree: form.highest_degree || null,
           remote_country: form.remote_country || null,
@@ -487,7 +482,7 @@ export default function PreferencesPage() {
         <div className="space-y-4">
           <SettingsSection
             title="What you bring"
-            info="The only place the AI learns what you can do. A job's requirements count as met only if they're here: tools, experience, degrees, licences. The job title doesn't matter."
+            info="The only place the AI learns what you can do. Anything not listed here, you can't: a job that requires it is rated Low. Synonyms and translations count (Postgres = PostgreSQL, AI agents = KI-Agenten), and everyday skills like MS Office or Teams never count against you. Only nice-to-haves are negotiable."
             action={<FillFromCv onSkills={addFromCv} onError={setError} />}
           >
             <Field
@@ -517,43 +512,11 @@ export default function PreferencesPage() {
               />
             </Field>
 
-            <Field
-              label="Don't have"
-              htmlFor="prefs-lacking"
-              info="Tools or skills you know you don't have. A job that requires one is rated Low. If it's only nice to have, it doesn't matter."
-            >
-              <ChipInput
-                id="prefs-lacking"
-                values={form.lacking_skills}
-                onChange={(values) => set("lacking_skills", values)}
-                placeholder="e.g. Kubernetes, SAP, C#… then press Enter"
-                soft
-              />
-            </Field>
-
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-              <Field
-                label="Years of work experience"
-                htmlFor="prefs-experience-years"
-                info="Professional experience in total; a working-student job counts. One year short of what a job asks caps it at Good, two at Fair, three or more makes it Low. “Several years” counts as 3."
-              >
-                <div className="flex items-center gap-2">
-                  <input
-                    id="prefs-experience-years"
-                    inputMode="decimal"
-                    value={form.experience_years}
-                    onChange={(e) => set("experience_years", e.target.value)}
-                    placeholder="e.g. 2"
-                    className={`${textInputClass} max-w-20 text-right tabular-nums`}
-                  />
-                  <span className="text-[13px] text-text-muted">years</span>
-                </div>
-              </Field>
-
               <Field
                 label="Years in the work you're looking for"
                 htmlFor="prefs-relevant-years"
-                info="Only experience in the kind of job you're applying for. Leave empty to use your total. A job's required years are compared with this."
+                info="Only experience in the kind of job you're applying for; a working-student job in it counts. A job's required years are compared with this: one year short caps it at Good, two at Fair, three or more makes it Low. “Several years” counts as 3."
               >
                 <div className="flex items-center gap-2">
                   <input
@@ -561,7 +524,7 @@ export default function PreferencesPage() {
                     inputMode="decimal"
                     value={form.relevant_experience_years}
                     onChange={(e) => set("relevant_experience_years", e.target.value)}
-                    placeholder="same"
+                    placeholder="e.g. 2"
                     className={`${textInputClass} max-w-20 text-right tabular-nums`}
                   />
                   <span className="text-[13px] text-text-muted">years</span>

@@ -6,6 +6,7 @@ import {
   getJobsNeedingScoring,
   jobAgeDays,
   markJobsForRescore,
+  RUN_TIME_BUDGET_MS,
   runScorePipeline,
 } from "@/lib/pipeline/run-score";
 import { isReadyForScoring } from "@/lib/preferences";
@@ -14,11 +15,13 @@ import { parseScoreOptions, scoreFilterIncludes } from "@/lib/rescore";
 // Let the scoring run keep going after the response is sent. On a Node.js server
 // this just runs; on serverless, `after` extends the invocation via waitUntil so
 // the run isn't frozen mid-flight the moment we respond (which is what left runs
-// stuck at one chunk). Platforms cap this; a cutoff now degrades gracefully —
-// the stale-run reaper fails the row and the user resumes with one more click.
+// stuck at one chunk). The run ends itself before this cap (RUN_TIME_BUDGET_MS)
+// and the browser starts the next part.
 export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
+  // maxDuration counts from here, not from when the run starts.
+  const stopAt = Date.now() + RUN_TIME_BUDGET_MS;
   // Belt-and-suspenders: the proxy already rewrites demo traffic to /api/demo.
   if (isDemoRequest(request)) {
     return NextResponse.json({ error: "Not available in demo" }, { status: 403 });
@@ -71,7 +74,7 @@ export async function POST(request: NextRequest) {
 
   after(async () => {
     try {
-      await runScorePipeline(runData.id, needsScoring, preferences);
+      await runScorePipeline(runData.id, needsScoring, preferences, { stopAt });
     } catch (err) {
       console.error("Score pipeline failed:", err);
     }

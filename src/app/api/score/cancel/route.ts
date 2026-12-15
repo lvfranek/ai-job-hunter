@@ -2,9 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient } from "@/lib/supabase";
 import { isDemoRequest } from "@/lib/auth";
 
-// Cooperative cancel: flips the run's status so the background pipeline stops
-// launching new chunks at its next check. Chunks already in flight still finish
-// and their results are kept — there's no way to abort an in-progress AI call.
+// Cancel: flips the run's status. The pipeline checks it every few seconds,
+// then aborts the AI calls in flight and stops. Finished batches keep their scores.
 export async function POST(request: NextRequest) {
   if (isDemoRequest(request)) {
     return NextResponse.json({ error: "Not available in demo" }, { status: 403 });

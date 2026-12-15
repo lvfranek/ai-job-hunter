@@ -2,6 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { AgentStatus } from "@/components/AgentStatus";
+import { ScoreDetailsTip } from "@/components/ScoreDetailsTip";
 import { useBackgroundRuns } from "@/lib/background-runs";
 import { useUnsavedChanges } from "@/lib/unsaved-changes";
 
@@ -9,7 +10,8 @@ import { useUnsavedChanges } from "@/lib/unsaved-changes";
 // floating card, so a run started there stays visible while you work elsewhere.
 export function BackgroundRunsIndicator() {
   const pathname = usePathname();
-  const { isScraping, scrapeProgress, scrapeOutcome, isScoring, scoreStatus } = useBackgroundRuns();
+  const { isScraping, scrapeProgress, scrapeOutcome, isScoring, scoreStatus, scoreDetails } =
+    useBackgroundRuns();
   // The form pages' SaveBar sits at the bottom while there are unsaved changes —
   // move up out of its way instead of covering its Save button.
   const { dirty } = useUnsavedChanges();
@@ -43,13 +45,16 @@ export function BackgroundRunsIndicator() {
         />
       )}
       {showScore && (
-        <AgentStatus
-          status={
-            isScoring
-              ? { state: "scoring", action: "Scoring jobs", detail: scoreStatus ?? "Working…" }
-              : { state: "idle", action: scoreStatus ?? "", detail: "" }
-          }
-        />
+        <div className="flex items-start justify-between gap-2">
+          <AgentStatus
+            status={
+              isScoring
+                ? { state: "scoring", action: scoreStatus ?? "Scoring…", detail: "" }
+                : { state: "idle", action: scoreStatus ?? "", detail: "" }
+            }
+          />
+          {isScoring && <ScoreDetailsTip details={scoreDetails} />}
+        </div>
       )}
     </div>
   );

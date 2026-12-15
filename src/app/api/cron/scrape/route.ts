@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 import { isValidCronToken } from "@/lib/auth";
 import { runScrapePipeline, failStaleScrapeRuns } from "@/lib/pipeline/run-scrape";
-import { getJobsNeedingScoring, runScorePipeline } from "@/lib/pipeline/run-score";
+import {
+  getJobsNeedingScoring,
+  RUN_TIME_BUDGET_MS,
+  runScorePipeline,
+} from "@/lib/pipeline/run-score";
 import { notifyNewJobs } from "@/lib/notify";
 import { isReadyForScoring } from "@/lib/preferences";
 import type { Settings } from "@/lib/types";
@@ -18,6 +22,8 @@ export async function POST(request: NextRequest) {
   if (!isValidCronToken(request.headers.get("authorization"))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  // Scoring stops in time for the cap; jobs it leaves are scored next time.
+  const stopAt = Date.now() + RUN_TIME_BUDGET_MS;
 
   const supabase = getSupabaseServerClient();
 
@@ -66,7 +72,9 @@ export async function POST(request: NextRequest) {
         .select()
         .single();
       if (scoreRunError) throw scoreRunError;
-      const result = await runScorePipeline(scoreRun.id, needsScoring, preferences);
+      const result = await runScorePipeline(scoreRun.id, needsScoring, preferences, {
+        stopAt,
+      });
       jobsScored = result.scored;
     }
   } catch (error) {

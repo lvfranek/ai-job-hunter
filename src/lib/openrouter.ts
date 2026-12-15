@@ -59,6 +59,8 @@ export interface GenerateOptions {
   model?: string;
   /** Receives the tokens and cost of the call (the evaluation adds them up). */
   onUsage?: (usage: Usage) => void;
+  /** Stops the request when fired: a cancelled run or a batch past its time limit. */
+  signal?: AbortSignal;
 }
 
 export interface Usage {
@@ -95,6 +97,12 @@ export function modelParams(model: string, options: GenerateOptions): Record<str
   };
 }
 
+/** The error a fired signal carries, as an Error. */
+export function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error(String(reason ?? "Aborted"));
+}
+
 async function callOpenRouter(
   model: string,
   messages: Message[],
@@ -127,9 +135,13 @@ async function callOpenRouter(
             }
           : {}),
       }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+        : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
+    // Stopped from outside (cancel, batch time limit): say why, not "aborted".
+    if (options.signal?.aborted) throw abortReason(options.signal);
     if (error instanceof DOMException && error.name === "TimeoutError") {
       throw new Error(`OpenRouter request timed out after ${REQUEST_TIMEOUT_MS}ms`);
     }

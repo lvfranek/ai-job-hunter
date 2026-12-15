@@ -13,6 +13,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import type { Job, JobStatus } from "@/lib/mock-data";
+import { ScoreDetailsTip } from "@/components/ScoreDetailsTip";
 import type { ScoreOptions } from "@/lib/rescore";
 import {
   chanceCounts,
@@ -83,10 +84,12 @@ export function JobResults({
     startScrape,
     isScoring,
     scoreStatus,
+    scoreDetails,
     scoreReport,
     dismissScoreReport,
     startScore,
     cancelScore,
+    isCancellingScore,
   } = useBackgroundRuns();
   // Set when "Scrape Now" is clicked — holds the run/job estimate for the
   // confirm dialog; scraping starts only once the user confirms.
@@ -273,19 +276,30 @@ export function JobResults({
         >
           {(isScoring || scoreStatus) && (
             <>
-              <span className="max-w-88 text-[12px] tabular-nums text-text-faint">
+              <span className="inline-flex max-w-88 items-center gap-1 text-[12px] tabular-nums text-text-faint">
                 {scoreStatus ?? (isScoring ? "Working…" : "")}
+                {isScoring && <ScoreDetailsTip details={scoreDetails} />}
               </span>
               {isScoring && (
                 <button
                   type="button"
                   onClick={cancelScore}
-                  aria-label="Cancel scoring"
+                  disabled={isCancellingScore}
+                  aria-label={isCancellingScore ? "Cancelling scoring" : "Cancel scoring"}
                   title="Cancel scoring — finished jobs keep their scores"
                   className={buttonDanger}
                 >
-                  <X size={14} weight="bold" />
-                  Cancel
+                  {isCancellingScore ? (
+                    <>
+                      <CircleNotch size={14} weight="bold" className="animate-spin" />
+                      Cancelling…
+                    </>
+                  ) : (
+                    <>
+                      <X size={14} weight="bold" />
+                      Cancel
+                    </>
+                  )}
                 </button>
               )}
             </>

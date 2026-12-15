@@ -22,6 +22,10 @@ const SCORE_MAX_POLL_MS = 30 * 60 * 1000;
 const SCORE_REFRESH_MS = 3000;
 // How long a finished run's outcome stays on screen.
 const OUTCOME_MS = 8000;
+// A scoring run ends itself before the server's time limit and the browser
+// starts the next part. This many parts at most, and only while each one
+// scores something — a run that gets nowhere must not restart forever.
+const MAX_SCORE_PARTS = 15;
 
 export type ScrapeProgress = { found: number; completedRuns: number; totalRuns: number };
 
@@ -51,6 +55,7 @@ type ScoreStatus = {
   completedChunks?: number;
   model?: string | null;
   errorSummary?: Record<string, number>;
+  stalled?: boolean;
 };
 
 type BackgroundRuns = {
@@ -63,14 +68,18 @@ type BackgroundRuns = {
   startScrape: () => void;
 
   isScoring: boolean;
-  /** What the scoring run is doing right now, then how it ended (cleared after a few seconds). */
+  /** Short: that a run is going and how far it is, then how it ended (cleared after a few seconds). */
   scoreStatus: string | null;
+  /** The rest, for the ⓘ while a run is going: part, batch, jobs left, model, … */
+  scoreDetails: string[] | null;
   /** Post-run summary: what got scored, what didn't, and why. */
   scoreReport: ScoreReport | null;
   dismissScoreReport: () => void;
   /** Without options: new and outdated scores, every job. */
   startScore: (options?: ScoreOptions) => void;
   cancelScore: () => void;
+  /** Cancel was clicked and the run hasn't stopped yet. */
+  isCancellingScore: boolean;
 
   /** Bumped whenever the job list may have changed — refetch when it does. */
   jobsVersion: number;
@@ -136,12 +145,15 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
   const [isScoring, setIsScoring] = useState(false);
   const [scoreStatus, setScoreStatus] = useState<string | null>(null);
   const [scoreReport, setScoreReport] = useState<ScoreReport | null>(null);
+  const [isCancellingScore, setIsCancellingScore] = useState(false);
+  const [scoreDetails, setScoreDetails] = useState<string[] | null>(null);
   const [jobsVersion, setJobsVersion] = useState(0);
   // Refs, not state: the start functions and the resume check race each other
   // across awaits and must see the latest value synchronously.
   const scrapeBusy = useRef(false);
   const scoreBusy = useRef(false);
   const scoreRunId = useRef<string | null>(null);
+  const scoreCancelled = useRef(false);
 
   const refreshJobs = () => setJobsVersion((v) => v + 1);
 
@@ -204,95 +216,107 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
     }
   }
 
-  /** Start scoring, or with `resumeRunId` follow a run that is already going. */
+  /** Start a scoring run; returns its id, or null when there was nothing to score. */
+  async function startScoreRun(options: ScoreOptions | undefined): Promise<string | null> {
+    const res = await fetch("/api/score", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options ?? {}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Scoring failed");
+    return typeof data.runId === "string" ? data.runId : null;
+  }
+
+  /**
+   * Start scoring, or with `resumeRunId` follow a run that is already going.
+   * The server ends a run before its time limit (or loses it when the function
+   * is killed); while parts keep scoring jobs, the next part starts on its own.
+   */
   async function runScore(resumeRunId?: string, options?: ScoreOptions) {
     if (scoreBusy.current) return;
     scoreBusy.current = true;
+    scoreCancelled.current = false;
     setIsScoring(true);
+    setIsCancellingScore(false);
     setScoreStatus(resumeRunId ? "Working…" : "Starting…");
     setScoreReport(null);
     let outcome: string | null = null;
 
+    // Across parts: jobs scored by earlier parts, and the first part's total.
+    let scoredBefore = 0;
+    let overallTotal = 0;
+
     try {
-      let runId = resumeRunId;
-      if (!runId) {
-        const res = await fetch("/api/score", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(options ?? {}),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Scoring failed");
-        if (!data.runId) {
-          outcome = options ? "No jobs match these filters" : "Scores already up to date";
-          return;
+      let runId: string | null = resumeRunId ?? null;
+      for (let part = 1; ; part++) {
+        if (!runId) {
+          // Later parts only take what is still unscored or outdated — "all"
+          // would mark everything outdated again and start over.
+          const partOptions =
+            part === 1 ? options : options && { ...options, scope: "pending" as const };
+          runId = await startScoreRun(partOptions);
+          if (!runId) {
+            if (part === 1)
+              outcome = options ? "No jobs match these filters" : "Scores already up to date";
+            break;
+          }
         }
-        runId = data.runId as string;
-      }
-      scoreRunId.current = runId;
+        scoreRunId.current = runId;
+        if (scoreCancelled.current) {
+          // Cancel was clicked while this part was starting: stop it too.
+          await fetch("/api/score/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ runId }),
+          }).catch(() => undefined);
+        }
+        const last = await followScoreRun(
+          runId,
+          part,
+          scoredBefore,
+          overallTotal,
+          !resumeRunId || part > 1,
+        );
 
-      // ETA baseline: when we started watching and how many batches were done
-      // by then — a resumed run may already be halfway through.
-      let baseline: { at: number; chunks: number } | null = resumeRunId
-        ? null
-        : { at: Date.now(), chunks: 0 };
-      let lastRefreshAt = 0;
-      let lastRefreshedScored = 0;
+        const scored = last?.scored ?? 0;
+        const failed = last?.failed ?? 0;
+        const total = last?.total ?? 0;
+        if (part === 1) overallTotal = total;
+        const status = last?.status ?? "unknown";
+        // Left by the time limit (completed with jobs to go) or by a killed
+        // function (reaped as stalled): worth another part if this one got
+        // somewhere.
+        const unfinished =
+          (status === "completed" && scored + failed < total) ||
+          (status === "failed" && last?.stalled === true);
+        const allScored = scoredBefore + scored;
 
-      const { last, reason } = await pollRun<ScoreStatus>(
-        `/api/score/status?runId=${runId}`,
-        SCORE_MAX_POLL_MS,
-        (s) => {
-          const scored = s.scored ?? 0;
-          const total = s.total ?? 0;
-          const failed = s.failed ?? 0;
-          const totalChunks = s.totalChunks ?? 0;
-          const completedChunks = s.completedChunks ?? 0;
-          baseline ??= { at: Date.now(), chunks: completedChunks };
+        if (unfinished && scored > 0 && part < MAX_SCORE_PARTS && !scoreCancelled.current) {
+          scoredBefore = allScored;
+          runId = null;
+          continue;
+        }
 
-          // Live detail: what the run is chewing on right now, how much is
-          // done, what it has already lost, and roughly how long is left.
-          const parts: string[] = [];
-          if (totalChunks > 0) parts.push(`Batch ${completedChunks}/${totalChunks}`);
-          parts.push(total > 0 ? `${scored}/${total} scored` : "Preparing…");
-          if (failed > 0) parts.push(`${failed} failed`);
-          const chunksSeen = completedChunks - baseline.chunks;
-          if (chunksSeen > 0 && completedChunks < totalChunks) {
-            const perChunk = (Date.now() - baseline.at) / chunksSeen;
-            parts.push(`~${formatEta(perChunk * (totalChunks - completedChunks))} left`);
-          }
-          if (s.model) parts.push(s.model.split("/").pop() as string);
-          setScoreStatus(parts.join(" · "));
-
-          if (scored > lastRefreshedScored && Date.now() - lastRefreshAt > SCORE_REFRESH_MS) {
-            lastRefreshedScored = scored;
-            lastRefreshAt = Date.now();
-            refreshJobs();
-          }
-
-          return s.status !== "running";
-        },
-      );
-
-      const final = {
-        status: reason === "done" ? (last?.status ?? "unknown") : "unknown",
-        scored: last?.scored ?? 0,
-        failed: last?.failed ?? 0,
-        total: last?.total ?? 0,
-      };
-      setScoreReport({ ...final, errorSummary: last?.errorSummary ?? {} });
-
-      if (final.status === "completed") {
-        outcome =
-          final.failed > 0
-            ? `Scored ${final.scored}/${final.total} — ${final.failed} failed`
-            : `Scored ${final.scored} job${final.scored === 1 ? "" : "s"}`;
-      } else if (final.status === "cancelled") {
-        outcome = `Cancelled at ${final.scored}/${final.total}`;
-      } else {
-        // failed, stalled, unknown, or hit the wall-clock cap — successful chunks
-        // are already saved, so one more click picks up where it left off.
-        outcome = `Stopped at ${final.scored}/${final.total} — progress saved, click Adjust score to finish`;
+        setScoreReport({
+          scored: allScored,
+          failed,
+          total: overallTotal,
+          errorSummary: last?.errorSummary ?? {},
+        });
+        if (status === "completed" && !unfinished) {
+          outcome =
+            failed > 0
+              ? `Scored ${allScored}/${overallTotal} — ${failed} failed`
+              : `Scored ${allScored} job${allScored === 1 ? "" : "s"}`;
+        } else if (status === "cancelled" || scoreCancelled.current) {
+          outcome = `Cancelled at ${allScored}/${overallTotal}`;
+        } else {
+          // failed, stalled without progress, lost track — successful batches
+          // are already saved, so one more click picks up where it left off.
+          outcome = `Stopped at ${allScored}/${overallTotal} — progress saved, click Adjust score to finish`;
+        }
+        break;
       }
     } catch (error) {
       console.error("Scoring failed:", error);
@@ -301,21 +325,98 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
       scoreRunId.current = null;
       scoreBusy.current = false;
       setIsScoring(false);
+      setIsCancellingScore(false);
+      setScoreDetails(null);
       setScoreStatus(outcome);
       refreshJobs();
     }
   }
 
+  /** Poll one scoring run until it ends, showing its progress; returns its last status. */
+  async function followScoreRun(
+    runId: string,
+    part: number,
+    scoredBefore: number,
+    overallTotal: number,
+    watchedFromStart: boolean,
+  ): Promise<ScoreStatus | null> {
+    // ETA baseline: when we started watching and how many batches were done
+    // by then — a resumed run may already be halfway through.
+    let baseline: { at: number; chunks: number } | null = watchedFromStart
+      ? { at: Date.now(), chunks: 0 }
+      : null;
+    let lastRefreshAt = 0;
+    let lastRefreshedScored = 0;
+
+    const { last, reason } = await pollRun<ScoreStatus>(
+      `/api/score/status?runId=${runId}`,
+      SCORE_MAX_POLL_MS,
+      (s) => {
+        const scored = s.scored ?? 0;
+        const total = s.total ?? 0;
+        const failed = s.failed ?? 0;
+        const totalChunks = s.totalChunks ?? 0;
+        const completedChunks = s.completedChunks ?? 0;
+        baseline ??= { at: Date.now(), chunks: completedChunks };
+
+        // On screen only that it's scoring and how far; the rest goes behind the ⓘ.
+        const shownTotal = part > 1 ? overallTotal : total;
+        const done = scoredBefore + scored;
+        setScoreStatus(
+          shownTotal > 0
+            ? `Scoring · ${Math.min(100, Math.floor((done / shownTotal) * 100))} %`
+            : "Scoring · starting…",
+        );
+
+        const details: string[] = [];
+        if (shownTotal > 0) {
+          details.push(
+            `${done} of ${shownTotal} jobs scored, ${Math.max(0, shownTotal - done)} left`,
+          );
+        }
+        if (failed > 0) details.push(`${failed} failed (tried again in the next part)`);
+        if (totalChunks > 0) details.push(`Batch ${completedChunks} of ${totalChunks}`);
+        details.push(
+          part > 1 ? `Part ${part} — the server stops each part before its time limit` : "Part 1",
+        );
+        const chunksSeen = completedChunks - baseline.chunks;
+        if (chunksSeen > 0 && completedChunks < totalChunks) {
+          const perChunk = (Date.now() - baseline.at) / chunksSeen;
+          details.push(
+            `About ${formatEta(perChunk * (totalChunks - completedChunks))} left in this part`,
+          );
+        }
+        if (s.model) details.push(`Model: ${s.model.split("/").pop()}`);
+        setScoreDetails(details);
+
+        if (scored > lastRefreshedScored && Date.now() - lastRefreshAt > SCORE_REFRESH_MS) {
+          lastRefreshedScored = scored;
+          lastRefreshAt = Date.now();
+          refreshJobs();
+        }
+
+        return s.status !== "running";
+      },
+    );
+    return reason === "done" ? last : last && { ...last, status: "unknown" };
+  }
+
   async function cancelScore() {
-    if (!scoreRunId.current) return;
+    if (!scoreRunId.current || scoreCancelled.current) return;
+    scoreCancelled.current = true;
+    setIsCancellingScore(true);
     try {
-      await fetch("/api/score/cancel", {
+      const res = await fetch("/api/score/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ runId: scoreRunId.current }),
       });
+      if (!res.ok) throw new Error(`status ${res.status}`);
     } catch (error) {
+      // The run goes on: let the user try again.
       console.error("Cancel failed:", error);
+      scoreCancelled.current = false;
+      setIsCancellingScore(false);
     }
   }
 
@@ -350,10 +451,12 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
         startScrape: () => void runScrape(),
         isScoring,
         scoreStatus,
+        scoreDetails,
         scoreReport,
         dismissScoreReport: () => setScoreReport(null),
         startScore: (options) => void runScore(undefined, options),
         cancelScore: () => void cancelScore(),
+        isCancellingScore,
         jobsVersion,
       }}
     >

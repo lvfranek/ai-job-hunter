@@ -254,7 +254,7 @@ const SEED = 7;
 /** Step 1 for up to one chunk of jobs, in one AI call. */
 export async function readPostings(
   jobs: DbJob[],
-  options: Pick<GenerateOptions, "onUsage"> = {},
+  options: Pick<GenerateOptions, "onUsage" | "signal"> = {},
 ): Promise<PostingRead[]> {
   if (jobs.length === 0) return [];
   const answer = await generateJson(buildReadPrompt(jobs), ReadAnswer, {
@@ -517,7 +517,7 @@ const MatchAnswer = z.object({ postings: z.array(PostingMatch) });
 export async function matchPostings(
   items: MatchInput[],
   preferences: Preferences,
-  options: Pick<GenerateOptions, "onUsage"> = {},
+  options: Pick<GenerateOptions, "onUsage" | "signal"> = {},
 ): Promise<PostingMatch[]> {
   if (items.length === 0) return [];
   const answer = await generateJson(buildMatchPrompt(items, preferences), MatchAnswer, {
@@ -541,7 +541,7 @@ const DealbreakerCheck = z.object({ main_work: z.string(), is_dealbreaker: z.boo
 export async function confirmDealbreaker(
   job: DbJob,
   dealbreaker: string,
-  options: Pick<GenerateOptions, "onUsage"> = {},
+  options: Pick<GenerateOptions, "onUsage" | "signal"> = {},
 ): Promise<boolean> {
   const answer = await generateJson(
     `A candidate never wants a job whose main work or field is: "${dealbreaker}".
@@ -752,7 +752,7 @@ export async function scoreChunk(
   jobs: DbJob[],
   preferences: Preferences,
   geo: ScoringGeo | null = null,
-  options: Pick<GenerateOptions, "onUsage"> = {},
+  options: Pick<GenerateOptions, "onUsage" | "signal"> = {},
 ): Promise<ChunkScore> {
   const candidate = toCandidate(preferences, geo?.homes);
   const cached = new Map<string, PostingRead>();
@@ -800,7 +800,7 @@ export async function scoreChunk(
   return { results, read: fresh, matches };
 }
 
-export interface ScoreJobsOptions extends Pick<GenerateOptions, "onUsage"> {
+export interface ScoreJobsOptions extends Pick<GenerateOptions, "onUsage" | "signal"> {
   concurrency?: number;
   onProgress?: (done: number, total: number) => void;
 }

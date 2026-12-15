@@ -9,48 +9,64 @@ import { OpenRouterError, SCORING_MODEL } from "@/lib/openrouter";
 import { isOfficeOk, SCORING_VERSION } from "@/lib/scoring-rules";
 import type { DbJob, Preferences } from "@/lib/types";
 
-// Run this many chunks concurrently. Chunks are small now (5 condensed jobs, a
-// few seconds each), so more can be in flight without hammering the provider —
-// this is what turns a ~6 minute run into a ~2 minute one.
+// How many batches are scored at the same time. Each of these "workers" takes
+// the next batch as soon as its own is done, so one slow batch holds up only
+// itself, not a whole round of others.
 const CONCURRENCY = 6;
 
-// Hard ceiling on a single chunk, independent of the AI client's own timeout —
-// if a chunk somehow neither resolves nor rejects, the run must not hang on it.
-// A chunk makes up to two calls (read the postings, then match them), each a
-// few seconds to half a minute; two minutes means something is wrong.
-const CHUNK_TIMEOUT_MS = 120_000;
+// Hard ceiling on a single batch. It makes two to three AI calls (read the
+// postings, match them, maybe check a dealbreaker), normally 5–15 seconds in
+// all. Past this the batch's requests are aborted, not just ignored, and the
+// batch is tried once more.
+const CHUNK_TIMEOUT_MS = 75_000;
 
 // One retry per chunk soaks up transient provider errors (429s, 5xx, brief
 // network blips) so a whole run doesn't finish with holes in it.
 const CHUNK_RETRIES = 1;
 const RETRY_DELAY_MS = 2_000;
 
+// Vercel ends the function after `maxDuration` (300 s on /api/score), with no
+// warning and no chance to write anything — the run then looked frozen until
+// the stale-run reaper caught it. So a run ends itself first: after
+// RUN_TIME_BUDGET_MS it starts no new batches, RUN_HARD_STOP_MS later it
+// aborts the ones still in flight, and it reports "completed" with jobs left.
+// The browser then starts the next part (the left jobs are still unscored or
+// outdated, so a plain "pending" run picks them up).
+export const RUN_TIME_BUDGET_MS = 230_000;
+const RUN_HARD_STOP_MS = 30_000;
+
+// While a run is going it writes a heartbeat and checks for Cancel this often.
+// Cancel aborts the AI requests in flight, so it takes effect within seconds.
+const TICK_MS = 4_000;
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms),
-    ),
-  ]);
+/** Settles when the signal fires — rejects with its reason. */
+function whenAborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
 }
 
 async function scoreChunkResilient(
   jobChunk: DbJob[],
   preferences: Preferences,
   geo: ScoringGeo | null,
+  runSignal: AbortSignal,
 ): Promise<Awaited<ReturnType<typeof scoreChunk>>> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= CHUNK_RETRIES; attempt++) {
+    const signal = AbortSignal.any([runSignal, AbortSignal.timeout(CHUNK_TIMEOUT_MS)]);
     try {
-      return await withTimeout(
-        scoreChunk(jobChunk, preferences, geo),
-        CHUNK_TIMEOUT_MS,
-        "scoreChunk",
-      );
+      // The race makes sure the batch ends even if some step ignores the signal.
+      return await Promise.race([
+        scoreChunk(jobChunk, preferences, geo, { signal }),
+        whenAborted(signal),
+      ]);
     } catch (error) {
       lastError = error;
+      if (runSignal.aborted) throw error; // cancelled or out of time: no retry
       // A bad API key or an unknown model slug fails identically every time —
       // burning a retry (and the whole run) on it just wastes the user's minutes.
       if (error instanceof OpenRouterError && error.isPermanent) throw error;
@@ -160,12 +176,10 @@ export interface ScorePipelineResult {
 }
 
 // A 'running' score_run whose heartbeat (updated_at) is older than this has lost
-// its worker — a crashed/frozen serverless invocation, a killed dev process, a
-// hung request that outlived every inner timeout. Flip it to 'failed' so callers
-// stop treating it as in-progress. Generous enough to never trip a slow-but-live
-// run: worst case a round is ~3 chunks of (120s timeout + retry + 120s) ≈ 4min,
-// and the pipeline also heartbeats at the start of every round.
-const STALE_RUN_MS = 8 * 60 * 1000;
+// its worker — a function Vercel ended, a killed dev process. Flip it to
+// 'failed' so callers stop treating it as in-progress. A live run writes a
+// heartbeat every TICK_MS, whatever its batches are doing, so this can be short.
+const STALE_RUN_MS = 90 * 1000;
 
 /**
  * Mark any of this user's score_runs that are stuck in 'running' with a stale
@@ -196,24 +210,51 @@ export async function failStaleScoreRuns(
   return (data ?? []).map((r) => r.id as string);
 }
 
+export interface ScorePipelineOptions {
+  /** When the run must end itself, in ms since epoch. Default: RUN_TIME_BUDGET_MS from now. */
+  stopAt?: number;
+  /** For tests: how often to heartbeat and check for Cancel. */
+  tickMs?: number;
+}
+
 export async function runScorePipeline(
   runId: string,
   jobs: DbJob[],
   preferences: Preferences,
+  options: ScorePipelineOptions = {},
 ): Promise<ScorePipelineResult> {
   const supabase = getSupabaseServerClient();
   const chunks = chunk(jobs, CHUNK_SIZE);
+  const stopAt = options.stopAt ?? Date.now() + RUN_TIME_BUDGET_MS;
   const errors: Record<string, string> = {};
-  // `scored` counts jobs that actually got a match row; `failed` counts the rest.
-  // They used to be conflated — every chunk added its full length to `scored`
-  // even when it errored, so the counter hit 100% while jobs stayed unscored.
+  // `scored` counts jobs that actually got a match row; `failed` counts jobs
+  // that came back without one. Jobs of batches stopped by Cancel or the time
+  // limit are neither: they stay unscored and the next run picks them up.
   let scored = 0;
   let failed = 0;
   let completedChunks = 0;
+  let cancelled = false;
+  // Set by a chunk that failed for a reason no other chunk can survive either
+  // (bad key, unknown model): the run aborts in seconds instead of grinding
+  // every chunk against the same wall.
+  let fatalError: unknown = null;
+  // Fired by Cancel, the hard time limit or a fatal error: aborts every AI
+  // request in flight.
+  const stop = new AbortController();
+
+  const counters = () => ({
+    scored,
+    failed,
+    completed_chunks: completedChunks,
+    // Persist errors as they happen, not just at the end — a cancelled run
+    // used to discard every diagnostic it had collected.
+    errors: Object.keys(errors).length > 0 ? errors : null,
+  });
 
   // Heartbeat: any write that means "this run is still alive". /api/score/status
   // and /api/score treat a 'running' row whose updated_at has gone stale as a
-  // dead run and fail it, so the UI never polls a zombie forever.
+  // dead run and fail it, so the UI never polls a zombie forever. Guarded: a
+  // failed bookkeeping write must not end the run.
   const heartbeat = async (fields: Record<string, unknown> = {}) => {
     try {
       await supabase
@@ -225,6 +266,99 @@ export async function runScorePipeline(
     }
   };
 
+  // Runs beside the workers: keeps the heartbeat going even while every batch
+  // waits on a slow AI call, notices Cancel, and enforces the hard time limit.
+  let ticking = false;
+  const tick = async () => {
+    if (ticking) return;
+    ticking = true;
+    try {
+      if (Date.now() >= stopAt + RUN_HARD_STOP_MS) {
+        stop.abort(new Error("Run reached its time limit"));
+        return;
+      }
+      const { data: current } = await supabase
+        .from("score_runs")
+        .select("status")
+        .eq("id", runId)
+        .single();
+      if (current?.status === "cancelled") {
+        cancelled = true;
+        stop.abort(new Error("Cancelled"));
+        return;
+      }
+      await heartbeat(counters());
+    } catch (error) {
+      console.error("score_runs tick failed:", error);
+    } finally {
+      ticking = false;
+    }
+  };
+
+  const scoreOne = async (index: number, geo: ScoringGeo) => {
+    const jobChunk = chunks[index];
+    try {
+      const { results, read } = await scoreChunkResilient(jobChunk, preferences, geo, stop.signal);
+      // Keep what was read, so the next change of preferences doesn't
+      // read these postings again. Losing it only costs a re-read.
+      await Promise.all(
+        read.map(({ job_id, ...facts }) =>
+          supabase
+            .from("jobs")
+            .update({ facts, facts_version: FACTS_VERSION })
+            .eq("id", job_id)
+            .then(({ error }) => {
+              if (error) console.error("Storing posting facts failed:", error.message);
+            }),
+        ),
+      );
+      if (results.length > 0) {
+        const { error } = await supabase.from("job_matches").upsert(
+          results.map((r) => ({
+            ...r,
+            user_id: CURRENT_USER_ID,
+            stale_at: null,
+            scoring_version: SCORING_VERSION,
+          })),
+          { onConflict: "job_id" },
+        );
+        if (error) throw error;
+      }
+      scored += results.length;
+      // The model skipped some jobs in this chunk. They keep no match row, so
+      // the next run picks them up again.
+      const missing = jobChunk.length - results.length;
+      if (missing > 0) {
+        failed += missing;
+        errors[`chunk_${index}`] =
+          `${missing} of ${jobChunk.length} jobs came back without a score`;
+      }
+      completedChunks += 1;
+    } catch (error) {
+      // Stopped from outside: not a failure of this batch, it is simply left.
+      if (stop.signal.aborted) return;
+      console.error(`Scoring chunk failed:`, error);
+      failed += jobChunk.length;
+      completedChunks += 1;
+      errors[`chunk_${index}`] = String(error);
+      if (error instanceof OpenRouterError && error.isPermanent) {
+        fatalError = error;
+        stop.abort(error);
+      }
+    }
+  };
+
+  let next = 0;
+  const worker = async (geo: ScoringGeo) => {
+    while (!stop.signal.aborted) {
+      if (Date.now() >= stopAt) return; // out of time: the rest is for the next part
+      const index = next++;
+      if (index >= chunks.length) return;
+      await scoreOne(index, geo);
+    }
+  };
+
+  const ticker = setInterval(() => void tick(), options.tickMs ?? TICK_MS);
   try {
     await heartbeat({
       total_chunks: chunks.length,
@@ -235,122 +369,46 @@ export async function runScorePipeline(
     });
 
     const geo = await scoringGeo(preferences);
+    const workers = Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, () => worker(geo)),
+    );
+    // Once stopped, don't wait on a step that ignores the signal (a hung
+    // database write): what finished is saved, the rest stays for next time.
+    await Promise.race([workers, whenAborted(stop.signal).catch(() => undefined)]);
+    clearInterval(ticker);
 
-    // Set by a chunk that failed for a reason no other chunk can survive either
-    // (bad key, unknown model). Checked between rounds so the run aborts in
-    // seconds instead of grinding every chunk against the same wall.
-    let fatalError: unknown = null;
+    if (fatalError) throw fatalError;
 
-    for (let i = 0; i < chunks.length; i += CONCURRENCY) {
-      // Cooperative cancellation: check between rounds rather than mid-flight —
-      // chunks already launched still finish, but no new ones start.
-      const { data: current } = await supabase
-        .from("score_runs")
-        .select("status")
-        .eq("id", runId)
-        .single();
-      if (current?.status === "cancelled") {
-        await heartbeat({
-          scored,
-          failed,
-          completed_chunks: completedChunks,
-          errors: Object.keys(errors).length > 0 ? errors : null,
-        });
-        return { scored, failed };
-      }
-
-      // Mark the run alive at the start of each round too, so a healthy run whose
-      // rounds run long never looks stale to the reaper.
-      await heartbeat();
-
-      const round = chunks.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        round.map(async (jobChunk, idx) => {
-          try {
-            const { results, read } = await scoreChunkResilient(jobChunk, preferences, geo);
-            // Keep what was read, so the next change of preferences doesn't
-            // read these postings again. Losing it only costs a re-read.
-            await Promise.all(
-              read.map(({ job_id, ...facts }) =>
-                supabase
-                  .from("jobs")
-                  .update({ facts, facts_version: FACTS_VERSION })
-                  .eq("id", job_id)
-                  .then(({ error }) => {
-                    if (error) console.error("Storing posting facts failed:", error.message);
-                  }),
-              ),
-            );
-            if (results.length > 0) {
-              const { error } = await supabase.from("job_matches").upsert(
-                results.map((r) => ({
-                  ...r,
-                  user_id: CURRENT_USER_ID,
-                  stale_at: null,
-                  scoring_version: SCORING_VERSION,
-                })),
-                { onConflict: "job_id" },
-              );
-              if (error) throw error;
-            }
-            scored += results.length;
-            // The model skipped some jobs in this chunk (or the salvage parser
-            // could only recover part of the response). They keep no match row,
-            // so the next run picks them up again.
-            const missing = jobChunk.length - results.length;
-            if (missing > 0) {
-              failed += missing;
-              errors[`chunk_${i + idx}`] =
-                `${missing} of ${jobChunk.length} jobs came back without a score`;
-            }
-          } catch (error) {
-            console.error(`Scoring chunk failed:`, error);
-            failed += jobChunk.length;
-            errors[`chunk_${i + idx}`] = String(error);
-            if (error instanceof OpenRouterError && error.isPermanent) fatalError = error;
-          } finally {
-            // The bookkeeping write is guarded so a transient DB error here can't
-            // reject Promise.all and abort the rounds still to come.
-            completedChunks += 1;
-            await heartbeat({
-              scored,
-              failed,
-              completed_chunks: completedChunks,
-              // Persist errors as they happen, not just at the end — a cancelled
-              // run used to discard every diagnostic it had collected.
-              errors: Object.keys(errors).length > 0 ? errors : null,
-            });
-          }
-        }),
-      );
-
-      if (fatalError) throw fatalError;
+    if (cancelled) {
+      await heartbeat(counters());
+      return { scored, failed };
     }
 
+    // Only a run still 'running' becomes 'completed' — a Cancel that landed
+    // after the last tick wins. Jobs left by the time limit (no new batch after stopAt, or
+    // aborted at the hard stop) make scored + failed < total; the browser
+    // reads that as "start the next part", so it isn't listed as an error.
     await supabase
       .from("score_runs")
       .update({
         status: "completed",
         ended_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        scored,
-        failed,
-        completed_chunks: completedChunks,
-        errors: Object.keys(errors).length > 0 ? errors : null,
+        ...counters(),
       })
-      .eq("id", runId);
+      .eq("id", runId)
+      .eq("status", "running");
 
     return { scored, failed };
   } catch (error) {
+    clearInterval(ticker);
     await supabase
       .from("score_runs")
       .update({
         status: "failed",
         ended_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        scored,
-        failed,
-        completed_chunks: completedChunks,
+        ...counters(),
         errors: { ...errors, message: String(error) },
       })
       .eq("id", runId);

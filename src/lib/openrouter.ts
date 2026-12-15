@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { getCredential } from "./credentials";
 
-// The model for CV parsing and scoring (cover letters use a stronger one, see
-// ai/cover-letter-writer.ts). Deliberately not configurable: the scoring prompt
-// is tuned and evaluated against it. It must stay a fast INSTRUCT model — see DEFAULT_MAX_TOKENS.
+// The model for CV parsing (scoring uses SCORING_MODEL, cover letters
+// LETTER_MODEL in ai/cover-letter-writer.ts). It must stay a fast INSTRUCT
+// model — see DEFAULT_MAX_TOKENS.
 export const AI_MODEL = "qwen/qwen3-next-80b-a3b-instruct";
 
-// The model job scoring uses — the same as AI_MODEL.
-export const SCORING_MODEL = AI_MODEL;
+// The model job scoring uses. Claude Haiku reads postings more accurately than
+// AI_MODEL at a similar price; it runs with thinking turned off (see
+// modelParams), so it stays as fast as an instruct model.
+export const SCORING_MODEL = "anthropic/claude-haiku-5.5";
 
 // A stalled connection with no timeout is what lets a single hung request freeze
 // a whole scoring run (Promise.all never settles, the run stays "running"
@@ -77,6 +79,22 @@ interface ResponseFormat {
   schema: Record<string, unknown>;
 }
 
+/**
+ * Parameters that depend on the model. Claude models think only when asked, but
+ * we say "off" explicitly so a scoring call never spends tokens on reasoning.
+ * They take no temperature or seed — sending one would, with
+ * require_parameters, leave OpenRouter no provider to route to.
+ */
+export function modelParams(model: string, options: GenerateOptions): Record<string, unknown> {
+  if (model.startsWith("anthropic/")) {
+    return { reasoning: { enabled: false } };
+  }
+  return {
+    ...(options.temperature != null ? { temperature: options.temperature } : {}),
+    ...(options.seed != null ? { seed: options.seed } : {}),
+  };
+}
+
 async function callOpenRouter(
   model: string,
   messages: Message[],
@@ -96,8 +114,7 @@ async function callOpenRouter(
         model,
         messages,
         max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
-        ...(options.temperature != null ? { temperature: options.temperature } : {}),
-        ...(options.seed != null ? { seed: options.seed } : {}),
+        ...modelParams(model, options),
         ...(options.onUsage ? { usage: { include: true } } : {}),
         ...(format
           ? {

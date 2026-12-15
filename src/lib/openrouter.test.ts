@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { generateJson, InvalidAnswerError } from "./openrouter";
+import { generateJson, InvalidAnswerError, modelParams } from "./openrouter";
 
 vi.mock("./credentials", () => ({ getCredential: async () => "test-key" }));
 
@@ -53,5 +53,20 @@ describe("generateJson", () => {
     const bodies = fakeOpenRouter('{"name":1}', '{"name":2}', '{"name":3}');
     await expect(generateJson("prompt", Answer)).rejects.toBeInstanceOf(InvalidAnswerError);
     expect(bodies).toHaveLength(3);
+  });
+});
+
+describe("modelParams", () => {
+  it("turns thinking off for Claude and sends no temperature or seed", () => {
+    expect(modelParams("anthropic/claude-haiku-5.5", { temperature: 0, seed: 7 })).toEqual({
+      reasoning: { enabled: false },
+    });
+  });
+
+  it("passes temperature and seed to other models", () => {
+    expect(modelParams("qwen/qwen3-next-80b-a3b-instruct", { temperature: 0, seed: 7 })).toEqual({
+      temperature: 0,
+      seed: 7,
+    });
   });
 });

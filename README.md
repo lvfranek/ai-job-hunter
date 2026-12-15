@@ -14,7 +14,7 @@ letter for the ones you like. Works for any profession, not just software.
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4                      |
 | Database | Supabase (Postgres, RLS)                                              |
 | Scraping | Apify (Indeed, LinkedIn, Xing, Stepstone, Arbeitsagentur)             |
-| AI       | OpenRouter, `qwen3-next-80b-a3b-instruct`, answers validated with Zod |
+| AI       | OpenRouter: `claude-haiku-5.5` (scoring, thinking off), `qwen3-next-80b-a3b-instruct` (CV parsing), answers validated with Zod |
 | Quality  | Vitest (234 tests), GitHub Actions, an eval with the real model       |
 | Hosting  | Vercel                                                                |
 

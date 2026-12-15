@@ -254,7 +254,8 @@ export function JobResults({
         >
           <Sparkle size={14} weight="fill" />
           {isScoring ? (
-            "Adjusting…"
+            // The run's progress lives in the button itself while it runs.
+            <span className="tabular-nums">{scoreStatus ?? "Starting…"}</span>
           ) : needsScoreCount > 0 ? (
             <>
               {/* Shorter label on very narrow phones so it stays on one line. */}
@@ -276,10 +277,14 @@ export function JobResults({
         >
           {(isScoring || scoreStatus) && (
             <>
-              <span className="inline-flex max-w-88 items-center gap-1 text-[12px] tabular-nums text-text-faint">
-                {scoreStatus ?? (isScoring ? "Working…" : "")}
-                {isScoring && <ScoreDetailsTip details={scoreDetails} />}
-              </span>
+              {/* While running, the progress is in the button; after, how it ended. */}
+              {isScoring ? (
+                <ScoreDetailsTip details={scoreDetails} />
+              ) : (
+                <span className="max-w-88 text-[12px] tabular-nums text-text-faint">
+                  {scoreStatus}
+                </span>
+              )}
               {isScoring && (
                 <button
                   type="button"

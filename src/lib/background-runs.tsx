@@ -239,7 +239,7 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
     scoreCancelled.current = false;
     setIsScoring(true);
     setIsCancellingScore(false);
-    setScoreStatus(resumeRunId ? "Working…" : "Starting…");
+    setScoreStatus(resumeRunId ? "Scoring…" : "Starting…");
     setScoreReport(null);
     let outcome: string | null = null;
 

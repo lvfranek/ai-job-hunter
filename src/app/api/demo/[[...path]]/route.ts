@@ -14,6 +14,7 @@ import {
   demoParsedCv,
   demoCredentials,
   demoScrapeStatus,
+  demoKeywordLibrary,
   demoScoreStatus,
   demoStats,
   demoApplications,
@@ -75,6 +76,8 @@ async function handle(request: NextRequest): Promise<NextResponse> {
         return NextResponse.json(demoScoreStatus);
       case "/stats":
         return NextResponse.json(demoStats);
+      case "/keywords":
+        return NextResponse.json(demoKeywordLibrary);
       case "/applications":
         return NextResponse.json(demoApplications);
       case "/places": {
@@ -146,6 +149,11 @@ async function handle(request: NextRequest): Promise<NextResponse> {
     const checked = await withResolvedWorkLocations(normalizePreferences(await readJson(request)));
     if ("error" in checked) return NextResponse.json({ error: checked.error }, { status: 400 });
     return NextResponse.json({ ...checked.preferences, demo: true });
+  }
+
+  if (method === "POST" && path === "/keywords") {
+    const body = await readJson(request);
+    return NextResponse.json({ ready: true, ...body, demo: true });
   }
 
   if (method === "POST" && (path === "/profile" || path === "/settings")) {

@@ -8,22 +8,13 @@ import { coverageOf } from "@/lib/chance";
 import { parseDbTimestamp } from "@/lib/db-time";
 import type { Job, JobStatus, Platform } from "@/lib/mock-data";
 import { SCORING_VERSION } from "@/lib/scoring-rules";
+import type { LastScrape } from "@/lib/scrape-summary";
 import type { JobWithMatch } from "@/lib/types";
 
 function formatDaysAgo(days: number) {
   if (days <= 0) return "Today";
   if (days === 1) return "1 day ago";
   return `${days} days ago`;
-}
-
-function formatLastScraped(iso: string | null) {
-  if (!iso) return "Never";
-  const minutes = Math.floor((Date.now() - parseDbTimestamp(iso).getTime()) / 60000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return formatDaysAgo(Math.floor(hours / 24));
 }
 
 function toUiJob(row: JobWithMatch): Job {
@@ -69,7 +60,7 @@ export default function DashboardPage() {
   // True only until the first answer arrives — later refreshes keep showing the
   // current list instead of flashing back to placeholders.
   const [loading, setLoading] = useState(true);
-  const [lastScrapedAt, setLastScrapedAt] = useState<string | null>(null);
+  const [lastScrape, setLastScrape] = useState<LastScrape | null>(null);
   // Bumped by the app-wide scrape/score runner whenever a run brings in new jobs
   // or scores — including runs that finished while you were on another page.
   const { jobsVersion } = useBackgroundRuns();
@@ -95,7 +86,7 @@ export default function DashboardPage() {
     fetch("/api/scrape/status")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!ignore) setLastScrapedAt(data?.completedAt ?? null);
+        if (!ignore) setLastScrape(data?.lastRun ?? null);
       })
       .catch((error) => console.error("Loading last scrape time failed:", error));
     return () => {
@@ -173,7 +164,7 @@ export default function DashboardPage() {
       <JobResults
         jobs={jobs}
         loading={loading}
-        lastScraped={formatLastScraped(lastScrapedAt)}
+        lastScrape={lastScrape}
         onRefresh={fetchJobs}
         onStatusChange={updateJobStatus}
       />

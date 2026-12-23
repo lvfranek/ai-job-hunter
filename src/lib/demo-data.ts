@@ -583,6 +583,19 @@ export const demoCredentials = {
   },
 };
 
+/** Response shape of GET /api/keywords. */
+export const demoKeywordLibrary = {
+  ready: true,
+  library: ["vue developer", "web developer", "junior software engineer"],
+  packs: [
+    {
+      name: "Frontend",
+      keywords: ["frontend developer", "react developer", "typescript engineer", "web developer"],
+    },
+    { name: "Broad", keywords: ["full-stack developer", "junior software engineer"] },
+  ],
+};
+
 /** Response shape of GET /api/scrape/status. */
 export const demoScrapeStatus = {
   runId: "demo",
@@ -595,6 +608,14 @@ export const demoScrapeStatus = {
   completedRuns: 16,
   stalled: false,
   completedAt: new Date().toISOString(),
+  lastRun: {
+    status: "completed" as const,
+    endedAt: new Date().toISOString(),
+    found: 14,
+    stored: 4,
+    portalCounts: { indeed: 5, linkedin: 4, xing: 2, stepstone: 3 },
+    errors: null,
+  },
 };
 
 /** Response shape of GET /api/score/status. */
@@ -610,6 +631,14 @@ export const demoScoreStatus = {
   errorSummary: {},
   stalled: false,
   completedAt: new Date().toISOString(),
+  lastRun: {
+    status: "completed" as const,
+    endedAt: new Date().toISOString(),
+    found: 14,
+    stored: 4,
+    portalCounts: { indeed: 5, linkedin: 4, xing: 2, stepstone: 3 },
+    errors: null,
+  },
 };
 
 /** Canned cover-letter body paragraphs — used instead of the LLM in demo. */

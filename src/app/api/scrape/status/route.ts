@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 import { failStaleScrapeRuns } from "@/lib/pipeline/run-scrape";
+import type { LastScrape } from "@/lib/scrape-summary";
 
 export async function GET(request: NextRequest) {
   const runId = request.nextUrl.searchParams.get("runId");
@@ -13,13 +14,23 @@ export async function GET(request: NextRequest) {
   if (!runId) {
     await failStaleScrapeRuns(supabase);
 
-    const [last, active] = await Promise.all([
+    const [last, finished, active] = await Promise.all([
       supabase
         .from("scrape_runs")
         .select("ended_at")
         .eq("user_id", CURRENT_USER_ID)
         .eq("status", "completed")
         .order("ended_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      // The newest run that ended either way — the ⓘ beside "Scrape now"
+      // shows its board counts, or why it broke off.
+      supabase
+        .from("scrape_runs")
+        .select("status, ended_at, total_scraped, scored, portal_counts, errors")
+        .eq("user_id", CURRENT_USER_ID)
+        .in("status", ["completed", "failed"])
+        .order("ended_at", { ascending: false, nullsFirst: false })
         .limit(1)
         .maybeSingle(),
       supabase
@@ -32,13 +43,25 @@ export async function GET(request: NextRequest) {
         .maybeSingle(),
     ]);
 
-    const error = last.error ?? active.error;
+    const error = last.error ?? finished.error ?? active.error;
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+    const run = finished.data;
+    const lastRun: LastScrape | null = run
+      ? {
+          status: run.status as LastScrape["status"],
+          endedAt: run.ended_at ?? null,
+          found: run.total_scraped ?? 0,
+          stored: run.scored ?? 0,
+          portalCounts: (run.portal_counts as Record<string, number> | null) ?? {},
+          errors: (run.errors as Record<string, string> | null) ?? null,
+        }
+      : null;
     return NextResponse.json({
       completedAt: last.data?.ended_at ?? null,
       activeRunId: active.data?.id ?? null,
+      lastRun,
     });
   }
 

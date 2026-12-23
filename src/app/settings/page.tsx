@@ -16,9 +16,11 @@ import {
 import { Select } from "@/components/controls";
 import { chanceLabels } from "@/lib/chance";
 import { useDirtyGuard } from "@/lib/unsaved-changes";
-import { KEYWORD_SLOTS } from "@/lib/keyword-stats";
+import { KEYWORD_SLOTS, normalizeKeyword, type KeywordStat } from "@/lib/keyword-stats";
+import { dedupeKeywords, MAX_LIBRARY, type KeywordLibraryData } from "@/lib/keyword-library";
 import type { NotificationChance } from "@/lib/types";
 import { ApiKeysSection } from "./ApiKeysSection";
+import { KeywordLibrary, StrengthPill } from "./KeywordLibrary";
 
 // Each portal is scraped once per keyword (most job boards return nothing for
 // "kw1 OR kw2"), so keywords are a small fixed set, not a free list.
@@ -101,8 +103,20 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [apiKeysDirty, setApiKeysDirty] = useState(false);
   const [webhookConfigured, setWebhookConfigured] = useState(false);
+  // Keyword library + packs live in their own endpoint (migration 041) but save
+  // with the same Save button.
+  const [keywordData, setKeywordData] = useState<KeywordLibraryData>({
+    ready: false,
+    library: [],
+    packs: [],
+  });
+  const [keywordSnapshot, setKeywordSnapshot] = useState("");
+  const [keywordStats, setKeywordStats] = useState<KeywordStat[]>([]);
+  const keywordsDirty = keywordData.ready && JSON.stringify(keywordData) !== keywordSnapshot;
 
-  useDirtyGuard((!loading && JSON.stringify(form) !== savedSnapshot) || apiKeysDirty);
+  useDirtyGuard(
+    (!loading && (JSON.stringify(form) !== savedSnapshot || keywordsDirty)) || apiKeysDirty,
+  );
 
   useEffect(() => {
     fetch("/api/settings")
@@ -114,6 +128,19 @@ export default function SettingsPage() {
         setWebhookConfigured(Boolean(data.webhook_configured));
       })
       .finally(() => setLoading(false));
+    fetch("/api/keywords")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: KeywordLibraryData | null) => {
+        if (!data) return;
+        setKeywordData(data);
+        setKeywordSnapshot(JSON.stringify(data));
+      })
+      .catch((e) => console.error("Loading keyword library failed:", e));
+    // Strength per keyword — the same numbers as the Statistics page.
+    fetch("/api/stats")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setKeywordStats(Array.isArray(data?.keywords) ? data.keywords : []))
+      .catch((e) => console.error("Loading keyword stats failed:", e));
   }, []);
 
   useEffect(() => {
@@ -149,6 +176,21 @@ export default function SettingsPage() {
       });
       if (!res.ok) throw new Error("Failed to save settings");
       const data = await res.json().catch(() => null);
+      if (keywordData.ready) {
+        // Every keyword that was ever in the search stays in the library.
+        const nextKeywords: KeywordLibraryData = {
+          ...keywordData,
+          library: dedupeKeywords([...keywordData.library, ...cleanedKeywords], MAX_LIBRARY),
+        };
+        const kwRes = await fetch("/api/keywords", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(nextKeywords),
+        });
+        if (!kwRes.ok) throw new Error("Failed to save keyword packs");
+        setKeywordData(nextKeywords);
+        setKeywordSnapshot(JSON.stringify(nextKeywords));
+      }
       setForm(normalizedForm);
       setSavedSnapshot(JSON.stringify(normalizedForm));
       setMessage(data?.demo ? DEMO_SAVE_MESSAGE : "Settings saved");
@@ -164,7 +206,9 @@ export default function SettingsPage() {
   const estimatedRuns = activeKeywordCount * activeBoardCount;
   const estimatedMaxJobs = estimatedRuns * (form.scraper_results_per_scan || 0);
 
-  const dirty = !loading && JSON.stringify(form) !== savedSnapshot;
+  const dirty = !loading && (JSON.stringify(form) !== savedSnapshot || keywordsDirty);
+  const statOf = (keyword: string) =>
+    keywordStats.find((s) => normalizeKeyword(s.keyword) === normalizeKeyword(keyword)) ?? null;
 
   return (
     <main id="main" tabIndex={-1} className="px-4 pt-3 pb-8 sm:px-6 sm:pt-6 sm:pb-6">
@@ -205,25 +249,43 @@ export default function SettingsPage() {
             >
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {form.scraper_search_keywords.map((keyword, i) => (
-                  <input
-                    key={i}
-                    value={keyword}
-                    onChange={(e) => {
-                      const next = form.scraper_search_keywords.map((k, j) =>
-                        j === i ? e.target.value : k,
-                      );
-                      setForm({ ...form, scraper_search_keywords: next });
-                    }}
-                    placeholder={
-                      ["Software Entwickler", "Frontend Developer", "React Engineer", "", ""][i] ||
-                      `Keyword ${i + 1}`
-                    }
-                    aria-label={`Keyword ${i + 1}`}
-                    className={textInputClass}
-                  />
+                  <div key={i} className="relative">
+                    <input
+                      value={keyword}
+                      onChange={(e) => {
+                        const next = form.scraper_search_keywords.map((k, j) =>
+                          j === i ? e.target.value : k,
+                        );
+                        setForm({ ...form, scraper_search_keywords: next });
+                      }}
+                      placeholder={
+                        ["Software Entwickler", "Frontend Developer", "React Engineer", "", ""][
+                          i
+                        ] || `Keyword ${i + 1}`
+                      }
+                      aria-label={`Keyword ${i + 1}`}
+                      className={`${textInputClass} ${keyword.trim() ? "pr-24" : ""}`}
+                    />
+                    {keyword.trim() && (
+                      <span className="pointer-events-auto absolute top-1/2 right-2 -translate-y-1/2">
+                        <StrengthPill stat={statOf(keyword)} compact />
+                      </span>
+                    )}
+                  </div>
                 ))}
               </div>
             </FieldGroup>
+
+            <KeywordLibrary
+              ready={keywordData.ready}
+              active={form.scraper_search_keywords}
+              onActiveChange={(next) => setForm({ ...form, scraper_search_keywords: next })}
+              library={keywordData.library}
+              onLibraryChange={(library) => setKeywordData({ ...keywordData, library })}
+              packs={keywordData.packs}
+              onPacksChange={(packs) => setKeywordData({ ...keywordData, packs })}
+              stats={keywordStats}
+            />
 
             <Field
               label="Location"

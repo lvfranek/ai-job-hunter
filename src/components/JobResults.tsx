@@ -14,6 +14,8 @@ import {
 } from "@phosphor-icons/react";
 import type { Job, JobStatus } from "@/lib/mock-data";
 import { ScoreDetailsTip } from "@/components/ScoreDetailsTip";
+import { ScrapeDetailsTip } from "@/components/ScrapeDetailsTip";
+import type { LastScrape } from "@/lib/scrape-summary";
 import type { ScoreOptions } from "@/lib/rescore";
 import {
   chanceCounts,
@@ -54,14 +56,15 @@ type ToastState = { message: string; action?: { label: string; onClick: () => vo
 export function JobResults({
   jobs,
   loading = false,
-  lastScraped,
+  lastScrape,
   onRefresh,
   onStatusChange,
 }: {
   jobs: Job[];
   /** First load still running: show placeholder rows, not the empty state. */
   loading?: boolean;
-  lastScraped: string;
+  /** The last finished scrape, for the ⓘ beside "Scrape now". */
+  lastScrape: LastScrape | null;
   onRefresh: () => void;
   onStatusChange: (jobId: string, status: JobStatus | null) => void;
 }) {
@@ -80,7 +83,7 @@ export function JobResults({
   const {
     isScraping,
     scrapeProgress: progress,
-    lastPortalCounts,
+    scrapeStartError,
     startScrape,
     isScoring,
     scoreStatus,
@@ -237,15 +240,18 @@ export function JobResults({
         {/* Mobile: a grid — two equal buttons, then the status line with the trash
             button at its right end. Desktop: one row with the trash pushed right.
             The filters have their own bar below. */}
-        <button
-          type="button"
-          onClick={requestScrape}
-          disabled={isScraping}
-          className={buttonPrimary}
-        >
-          <Lightning size={14} weight="fill" />
-          {isScraping ? "Scraping…" : "Scrape now"}
-        </button>
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={requestScrape}
+            disabled={isScraping}
+            className={`${buttonPrimary} max-sm:flex-1`}
+          >
+            <Lightning size={14} weight="fill" />
+            {isScraping ? "Scraping…" : "Scrape now"}
+          </button>
+          {!isScraping && <ScrapeDetailsTip last={lastScrape} startError={scrapeStartError} />}
+        </div>
         <button
           type="button"
           onClick={() => setScoreDialogOpen(true)}
@@ -320,23 +326,7 @@ export function JobResults({
                     : `${progress.found} found`,
               }}
             />
-          ) : (
-            <span className="text-[12px] text-text-faint">
-              Last scraped: {lastScraped}
-              {lastPortalCounts && Object.keys(lastPortalCounts).length > 0 && (
-                <>
-                  {" "}
-                  (
-                  {Object.entries(lastPortalCounts)
-                    .map(
-                      ([portal, count]) => `${portal[0].toUpperCase()}${portal.slice(1)} ${count}`,
-                    )
-                    .join(", ")}
-                  )
-                </>
-              )}
-            </span>
-          )}
+          ) : null}
         </div>
 
         <div className="contents sm:ml-auto sm:flex sm:items-center sm:gap-2">

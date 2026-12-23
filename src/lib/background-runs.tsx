@@ -65,6 +65,8 @@ type BackgroundRuns = {
   lastPortalCounts: Record<string, number> | null;
   /** How the last scrape ended; cleared after a few seconds. */
   scrapeOutcome: string | null;
+  /** Why the last scrape in this session couldn't even start (no run was created). */
+  scrapeStartError: string | null;
   startScrape: () => void;
 
   isScoring: boolean;
@@ -142,6 +144,7 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
   });
   const [lastPortalCounts, setLastPortalCounts] = useState<Record<string, number> | null>(null);
   const [scrapeOutcome, setScrapeOutcome] = useState<string | null>(null);
+  const [scrapeStartError, setScrapeStartError] = useState<string | null>(null);
   const [isScoring, setIsScoring] = useState(false);
   const [scoreStatus, setScoreStatus] = useState<string | null>(null);
   const [scoreReport, setScoreReport] = useState<ScoreReport | null>(null);
@@ -175,11 +178,12 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
     scrapeBusy.current = true;
     setIsScraping(true);
     setScrapeOutcome(null);
+    setScrapeStartError(null);
     setScrapeProgress({ found: 0, completedRuns: 0, totalRuns: 0 });
     let outcome: string | null = null;
+    let runId = resumeRunId;
 
     try {
-      let runId = resumeRunId;
       if (!runId) {
         const res = await fetch("/api/scrape", { method: "POST" });
         const data = await res.json();
@@ -208,6 +212,7 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
     } catch (error) {
       console.error("Scrape failed:", error);
       outcome = error instanceof Error ? error.message : "Scrape failed";
+      if (!runId) setScrapeStartError(outcome);
     } finally {
       scrapeBusy.current = false;
       setIsScraping(false);
@@ -448,6 +453,7 @@ export function BackgroundRunsProvider({ children }: { children: React.ReactNode
         scrapeProgress,
         lastPortalCounts,
         scrapeOutcome,
+        scrapeStartError,
         startScrape: () => void runScrape(),
         isScoring,
         scoreStatus,

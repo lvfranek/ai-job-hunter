@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 import { APPLIED_STATUSES, MANUAL_PLATFORM } from "@/lib/mock-data";
 import { validateApplication, type ApplicationInput } from "@/lib/applications";
 
-const COLUMNS = "id, title, company, url, platform, status, applied_at, salary, created_at";
+const COLUMNS =
+  "id, title, company, url, platform, status, applied_at, salary, profile_id, created_at";
 
 // The tracker: every manual application, plus scraped jobs you marked as
 // applied (or further). Pruned scraped jobs are included on purpose — older
@@ -58,9 +60,15 @@ export async function POST(request: NextRequest) {
   });
 
   if (fresh.length) {
-    const { error } = await supabase
-      .from("jobs")
-      .insert(fresh.map((r) => ({ ...r, platform: MANUAL_PLATFORM, user_id: CURRENT_USER_ID })));
+    const profileId = await getActiveProfileId();
+    const { error } = await supabase.from("jobs").insert(
+      fresh.map((r) => ({
+        ...r,
+        platform: MANUAL_PLATFORM,
+        user_id: CURRENT_USER_ID,
+        profile_id: profileId,
+      })),
+    );
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   }
 

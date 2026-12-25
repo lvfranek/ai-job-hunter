@@ -8,6 +8,7 @@ export type NotificationChance = Extract<Chance, "good" | "very_good">;
 export interface Profile {
   id: string;
   user_id: string;
+  profile_id: string; // the job profile it belongs to
   // Personal
   name: string | null;
   email: string | null;
@@ -25,6 +26,7 @@ export interface Profile {
 export interface Preferences {
   id: string;
   user_id: string;
+  profile_id: string; // the job profile it belongs to
   // What they bring — the ONLY source the AI checks a posting's must-haves and
   // tasks against: anything not listed, they can't do. Chips on the page,
   // stored comma-separated.
@@ -65,6 +67,7 @@ export interface WorkLocation {
 export interface Settings {
   id: string;
   user_id: string;
+  profile_id: string; // the job profile it belongs to
   scraper_search_keywords: string[];
   scraper_location: string;
   scraper_max_posting_age_days: number;
@@ -79,6 +82,7 @@ export interface Settings {
 export interface DbJob {
   id: string;
   user_id: string;
+  profile_id: string; // the job profile it belongs to
   url: string | null; // null only for manual applications entered without a link
   title: string;
   company: string;
@@ -105,6 +109,7 @@ export interface JobMatch {
   id: string;
   job_id: string;
   user_id: string;
+  profile_id: string; // same as the job's
   // Null only on rows scored before the chance tiers (SCORING_VERSION < 2).
   chance: Chance | null;
   // The posting's must-haves and whether the candidate covers each one.

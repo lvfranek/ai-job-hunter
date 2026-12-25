@@ -20,6 +20,7 @@ export interface ApplicationRow {
   status: JobStatus | null;
   applied_at: string | null;
   salary: string | null;
+  profile_id: string;
   created_at: string;
 }
 

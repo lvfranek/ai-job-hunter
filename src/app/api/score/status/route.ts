@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
+import { getSupabaseServerClient } from "@/lib/supabase";
 import { failStaleScoreRuns } from "@/lib/pipeline/run-score";
 
 export async function GET(request: NextRequest) {
@@ -13,10 +14,11 @@ export async function GET(request: NextRequest) {
   // Without a runId: is a scoring run live right now? Lets the UI pick it back
   // up after a reload instead of showing an idle Adjust-score button.
   if (!runId) {
+    const profileId = await getActiveProfileId();
     const { data, error } = await supabase
       .from("score_runs")
       .select("id")
-      .eq("user_id", CURRENT_USER_ID)
+      .eq("profile_id", profileId)
       .eq("status", "running")
       .order("started_at", { ascending: false })
       .limit(1)

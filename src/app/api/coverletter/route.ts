@@ -26,24 +26,26 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = getSupabaseServerClient();
-  const [{ data: job }, { data: profile }, { data: preferences }] = await Promise.all([
-    supabase
-      .from("jobs")
-      .select("*, job_matches(requirements)")
-      .eq("id", jobId)
-      .eq("user_id", CURRENT_USER_ID)
-      .single(),
-    supabase.from("profiles").select("*").eq("user_id", CURRENT_USER_ID).single(),
-    supabase
-      .from("preferences")
-      .select("own_skills, basic_skills, spoken_languages")
-      .eq("user_id", CURRENT_USER_ID)
-      .maybeSingle(),
-  ]);
-
+  const { data: job } = await supabase
+    .from("jobs")
+    .select("*, job_matches(requirements)")
+    .eq("id", jobId)
+    .eq("user_id", CURRENT_USER_ID)
+    .single();
   if (!job) {
     return NextResponse.json({ error: "Job not found" }, { status: 404 });
   }
+
+  // The job's own profile, whichever one the browser is in right now.
+  const [{ data: profile }, { data: preferences }] = await Promise.all([
+    supabase.from("profiles").select("*").eq("profile_id", job.profile_id).maybeSingle(),
+    supabase
+      .from("preferences")
+      .select("own_skills, basic_skills, spoken_languages")
+      .eq("profile_id", job.profile_id)
+      .maybeSingle(),
+  ]);
+
   if (!profile) {
     return NextResponse.json(
       { error: "Complete your Cover Letter Profile first" },

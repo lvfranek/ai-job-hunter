@@ -55,6 +55,7 @@ const jobs = new Map<string, DbJob>(
     {
       id: jobId(i),
       user_id: "eval",
+      profile_id: "eval",
       url: null,
       title: c.posting.title,
       company: c.posting.company,
@@ -82,6 +83,7 @@ function candidateSetup(id: CandidateId) {
     ...profile,
     id: "eval",
     user_id: "eval",
+    profile_id: "eval",
     created_at: "",
     updated_at: "",
   } as Preferences;

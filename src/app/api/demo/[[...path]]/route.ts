@@ -18,6 +18,7 @@ import {
   demoScoreStatus,
   demoStats,
   demoApplications,
+  demoJobProfiles,
   demoCoverLetterParagraphs,
   findDemoJob,
 } from "@/lib/demo-data";
@@ -78,6 +79,8 @@ async function handle(request: NextRequest): Promise<NextResponse> {
         return NextResponse.json(demoStats);
       case "/keywords":
         return NextResponse.json(demoKeywordLibrary);
+      case "/job-profiles":
+        return NextResponse.json(demoJobProfiles);
       case "/applications":
         return NextResponse.json(demoApplications);
       case "/places": {
@@ -181,6 +184,8 @@ async function handle(request: NextRequest): Promise<NextResponse> {
     const count = Array.isArray(body) ? body.length : 1;
     return NextResponse.json({ inserted: count, skipped: 0, demo: true });
   }
+
+  if (path.startsWith("/job-profiles")) return NextResponse.json({ demo: true });
 
   if (method === "DELETE" && path.startsWith("/jobs/")) {
     return NextResponse.json({ deleted: true, demo: true });

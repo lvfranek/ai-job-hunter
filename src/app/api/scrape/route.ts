@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 import { isDemoRequest } from "@/lib/auth";
 import { runScrapePipeline, failStaleScrapeRuns } from "@/lib/pipeline/run-scrape";
@@ -18,6 +19,7 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = getSupabaseServerClient();
+  const profileId = await getActiveProfileId();
 
   // Clear out any zombie run (dead worker) so it can't linger as 'running'.
   await failStaleScrapeRuns(supabase);
@@ -25,7 +27,7 @@ export async function POST(request: NextRequest) {
   const { data: settings } = await supabase
     .from("settings")
     .select("*")
-    .eq("user_id", CURRENT_USER_ID)
+    .eq("profile_id", profileId)
     .single();
 
   if (!settings || !settings.scraper_search_keywords?.length) {
@@ -34,7 +36,7 @@ export async function POST(request: NextRequest) {
 
   const { data: runData, error: runError } = await supabase
     .from("scrape_runs")
-    .insert({ user_id: CURRENT_USER_ID, status: "running" })
+    .insert({ user_id: CURRENT_USER_ID, profile_id: profileId, status: "running" })
     .select()
     .single();
 

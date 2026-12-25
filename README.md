@@ -9,14 +9,14 @@ letter for the ones you like. Works for any profession, not just software.
 
 ## Tech Stack
 
-| Area     | Choice                                                                |
-| -------- | --------------------------------------------------------------------- |
-| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4                      |
-| Database | Supabase (Postgres, RLS)                                              |
-| Scraping | Apify (Indeed, LinkedIn, Xing, Stepstone, Arbeitsagentur)             |
+| Area     | Choice                                                                                                                         |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4                                                                               |
+| Database | Supabase (Postgres, RLS)                                                                                                       |
+| Scraping | Apify (Indeed, LinkedIn, Xing, Stepstone, Arbeitsagentur)                                                                      |
 | AI       | OpenRouter: `claude-haiku-5.5` (scoring, thinking off), `qwen3-next-80b-a3b-instruct` (CV parsing), answers validated with Zod |
-| Quality  | Vitest (234 tests), GitHub Actions, an eval with the real model       |
-| Hosting  | Vercel                                                                |
+| Quality  | Vitest (234 tests), GitHub Actions, an eval with the real model                                                                |
+| Hosting  | Vercel                                                                                                                         |
 
 ## How Scoring Works
 
@@ -110,6 +110,13 @@ scoring.
    ```bash
    npm run dev
    ```
+
+## Job profiles
+
+Looking for two kinds of work? The button under the logo switches between job profiles. Each has its
+own keywords, scoring preferences, cover letter profile, jobs and statistics; API keys and the
+application tracker are shared. A job belongs to the profile that found it first. Scheduled runs take
+one profile per call: `POST /api/cron/scrape?profile=<name>` (without it, the first one).
 
 ## Environment Variables
 

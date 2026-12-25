@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { listProfiles } from "@/lib/job-profiles-server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 import { isValidCronToken } from "@/lib/auth";
 import { runScrapePipeline, failStaleScrapeRuns } from "@/lib/pipeline/run-scrape";
@@ -18,6 +19,7 @@ export const maxDuration = 300;
 // For external schedulers (cron, n8n, Zapier, ...) — unlike POST /api/scrape (fire-and-forget,
 // for the UI button), this awaits the full scrape + score + notify pipeline before responding,
 // since the caller needs to know the outcome.
+// One call covers one job profile: ?profile=<name or id>, or the first one without it.
 export async function POST(request: NextRequest) {
   if (!isValidCronToken(request.headers.get("authorization"))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -29,10 +31,18 @@ export async function POST(request: NextRequest) {
 
   await failStaleScrapeRuns(supabase);
 
+  const wanted = request.nextUrl.searchParams.get("profile")?.trim().toLowerCase();
+  const profiles = await listProfiles();
+  const profile = wanted
+    ? profiles.find((p) => p.id === wanted || p.name.toLowerCase() === wanted)
+    : profiles[0];
+  if (!profile) return NextResponse.json({ error: "Unknown job profile" }, { status: 404 });
+  const profileId = profile.id;
+
   const { data: settings } = await supabase
     .from("settings")
     .select("*")
-    .eq("user_id", CURRENT_USER_ID)
+    .eq("profile_id", profileId)
     .single();
 
   if (!settings || !settings.scraper_search_keywords?.length) {
@@ -41,7 +51,7 @@ export async function POST(request: NextRequest) {
 
   const { data: runData, error: runError } = await supabase
     .from("scrape_runs")
-    .insert({ user_id: CURRENT_USER_ID, status: "running" })
+    .insert({ user_id: CURRENT_USER_ID, profile_id: profileId, status: "running" })
     .select()
     .single();
 
@@ -63,12 +73,17 @@ export async function POST(request: NextRequest) {
   // an otherwise-successful scrape result — log it and report jobsScored: 0.
   let jobsScored = 0;
   try {
-    const { jobs: needsScoring, preferences } = await getJobsNeedingScoring(supabase);
+    const { jobs: needsScoring, preferences } = await getJobsNeedingScoring(supabase, profileId);
     // No skills or CV yet: every posting would be judged against nothing.
     if (preferences && isReadyForScoring(preferences) && needsScoring.length > 0) {
       const { data: scoreRun, error: scoreRunError } = await supabase
         .from("score_runs")
-        .insert({ user_id: CURRENT_USER_ID, status: "running", total: needsScoring.length })
+        .insert({
+          user_id: CURRENT_USER_ID,
+          profile_id: profileId,
+          status: "running",
+          total: needsScoring.length,
+        })
         .select()
         .single();
       if (scoreRunError) throw scoreRunError;
@@ -81,9 +96,10 @@ export async function POST(request: NextRequest) {
     console.error("Cron score step failed:", error);
   }
 
-  const notified = await notifyNewJobs();
+  const notified = await notifyNewJobs(profileId);
 
   return NextResponse.json({
+    profile: profile.name,
     runId: runData.id,
     jobsFound: scraped,
     jobsStored: stored,

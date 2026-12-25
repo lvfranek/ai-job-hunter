@@ -27,7 +27,10 @@ export const DEGREE_OPTIONS = ["none", "ausbildung", "bachelor", "master"];
 /** Countries a remote job can be limited to — the ones the place data covers. */
 export const REMOTE_COUNTRIES = ["DE", "AT", "CH"];
 
-export type PreferencesInput = Omit<Preferences, "id" | "user_id" | "created_at" | "updated_at">;
+export type PreferencesInput = Omit<
+  Preferences,
+  "id" | "user_id" | "profile_id" | "created_at" | "updated_at"
+>;
 
 export const DEFAULT_PREFERENCES: PreferencesInput = {
   own_skills: "",

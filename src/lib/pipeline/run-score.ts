@@ -102,9 +102,10 @@ type JobWithMatchInfo = DbJob & {
 // /api/cron/scrape (automated run).
 export async function getJobsNeedingScoring(
   supabase: ReturnType<typeof getSupabaseServerClient>,
+  profileId: string,
 ): Promise<{ jobs: DbJob[]; preferences: Preferences | null }> {
   const [{ data: preferences }, jobs] = await Promise.all([
-    supabase.from("preferences").select("*").eq("user_id", CURRENT_USER_ID).single(),
+    supabase.from("preferences").select("*").eq("profile_id", profileId).single(),
     // Paged read: a plain select stops at Supabase's 1000-row cap.
     // A failed query must not read as "nothing to score" — that is how a missing
     // migration (job_matches.scoring_version) silently turned the Adjust score
@@ -113,7 +114,7 @@ export async function getJobsNeedingScoring(
       supabase
         .from("jobs")
         .select("*, job_matches(id, stale_at, scoring_version)")
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         .neq("platform", MANUAL_PLATFORM) // tracked by hand, never AI-scored
         .order("id")
         .range(from, to),
@@ -145,6 +146,7 @@ export function jobAgeDays(job: Pick<DbJob, "posted_date" | "created_at">): numb
  */
 export async function markJobsForRescore(
   supabase: ReturnType<typeof getSupabaseServerClient>,
+  profileId: string,
   options: ScoreOptions,
 ): Promise<void> {
   type Row = Pick<DbJob, "id" | "status" | "posted_date" | "created_at">;
@@ -152,7 +154,7 @@ export async function markJobsForRescore(
     supabase
       .from("jobs")
       .select("id, status, posted_date, created_at")
-      .eq("user_id", CURRENT_USER_ID)
+      .eq("profile_id", profileId)
       .neq("platform", MANUAL_PLATFORM)
       .order("id")
       .range(from, to),
@@ -317,6 +319,7 @@ export async function runScorePipeline(
           results.map((r) => ({
             ...r,
             user_id: CURRENT_USER_ID,
+            profile_id: preferences.profile_id,
             stale_at: null,
             scoring_version: SCORING_VERSION,
           })),

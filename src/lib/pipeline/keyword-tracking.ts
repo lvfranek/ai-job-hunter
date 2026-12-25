@@ -98,18 +98,23 @@ const BATCH_SIZE = 500;
 /** Upsert tracking rows in batches. Existing rows win, so a job keeps its first sighting. */
 export async function saveTrackingRows(
   supabase: ReturnType<typeof getSupabaseServerClient>,
+  profileId: string,
   rows: { jobKeywords: JobKeywordRow[]; searches: ScrapeSearchRow[] },
 ): Promise<void> {
   for (let i = 0; i < rows.jobKeywords.length; i += BATCH_SIZE) {
     const { error } = await supabase.from("job_keywords").upsert(
-      rows.jobKeywords.slice(i, i + BATCH_SIZE).map((r) => ({ ...r, user_id: CURRENT_USER_ID })),
+      rows.jobKeywords
+        .slice(i, i + BATCH_SIZE)
+        .map((r) => ({ ...r, user_id: CURRENT_USER_ID, profile_id: profileId })),
       { onConflict: "job_id,keyword", ignoreDuplicates: true },
     );
     if (error) throw new Error(`Saving job_keywords failed: ${error.message}`);
   }
   for (let i = 0; i < rows.searches.length; i += BATCH_SIZE) {
     const { error } = await supabase.from("scrape_searches").upsert(
-      rows.searches.slice(i, i + BATCH_SIZE).map((r) => ({ ...r, user_id: CURRENT_USER_ID })),
+      rows.searches
+        .slice(i, i + BATCH_SIZE)
+        .map((r) => ({ ...r, user_id: CURRENT_USER_ID, profile_id: profileId })),
       { onConflict: "scrape_run_id,keyword,portal", ignoreDuplicates: true },
     );
     if (error) throw new Error(`Saving scrape_searches failed: ${error.message}`);

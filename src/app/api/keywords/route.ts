@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import {
   dedupeKeywords,
   MAX_LIBRARY,
@@ -21,10 +22,11 @@ function missingColumns(error: { code?: string; message?: string } | null): bool
 
 export async function GET() {
   const supabase = getSupabaseServerClient();
+  const profileId = await getActiveProfileId();
   const { data, error } = await supabase
     .from("settings")
     .select("keyword_library, keyword_packs")
-    .eq("user_id", CURRENT_USER_ID)
+    .eq("profile_id", profileId)
     .maybeSingle();
 
   if (missingColumns(error)) {
@@ -41,16 +43,20 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   const supabase = getSupabaseServerClient();
+  const profileId = await getActiveProfileId();
   const body = (await request.json().catch(() => ({}))) as { library?: unknown; packs?: unknown };
   const library = dedupeKeywords(body.library, MAX_LIBRARY);
   const packs = sanitizePacks(body.packs);
 
-  const { error } = await supabase
-    .from("settings")
-    .upsert(
-      { user_id: CURRENT_USER_ID, keyword_library: library, keyword_packs: packs },
-      { onConflict: "user_id" },
-    );
+  const { error } = await supabase.from("settings").upsert(
+    {
+      user_id: CURRENT_USER_ID,
+      profile_id: profileId,
+      keyword_library: library,
+      keyword_packs: packs,
+    },
+    { onConflict: "profile_id" },
+  );
 
   if (missingColumns(error)) {
     return NextResponse.json(

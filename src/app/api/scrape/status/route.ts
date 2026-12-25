@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
+import { getSupabaseServerClient } from "@/lib/supabase";
 import { failStaleScrapeRuns } from "@/lib/pipeline/run-scrape";
 import type { LastScrape } from "@/lib/scrape-summary";
 
@@ -13,12 +14,13 @@ export async function GET(request: NextRequest) {
   // reload instead of offering to start a second one.
   if (!runId) {
     await failStaleScrapeRuns(supabase);
+    const profileId = await getActiveProfileId();
 
     const [last, finished, active] = await Promise.all([
       supabase
         .from("scrape_runs")
         .select("ended_at")
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         .eq("status", "completed")
         .order("ended_at", { ascending: false })
         .limit(1)
@@ -28,7 +30,7 @@ export async function GET(request: NextRequest) {
       supabase
         .from("scrape_runs")
         .select("status, ended_at, total_scraped, scored, portal_counts, errors")
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         .in("status", ["completed", "failed"])
         .order("ended_at", { ascending: false, nullsFirst: false })
         .limit(1)
@@ -36,7 +38,7 @@ export async function GET(request: NextRequest) {
       supabase
         .from("scrape_runs")
         .select("id")
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         .eq("status", "running")
         .order("started_at", { ascending: false })
         .limit(1)

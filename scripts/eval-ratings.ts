@@ -18,6 +18,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { CHANCES, chanceShortLabels, type Chance } from "@/lib/chance";
+import { FIRST_PROFILE_ID } from "@/lib/job-profiles";
 import type { Usage } from "@/lib/openrouter";
 import { CURRENT_USER_ID, getSupabaseServerClient, selectAll } from "@/lib/supabase";
 import type { DbJob, Preferences } from "@/lib/types";
@@ -90,7 +91,7 @@ async function main() {
     const { data: prefs, error } = await supabase
       .from("preferences")
       .select("*")
-      .eq("user_id", CURRENT_USER_ID)
+      .eq("profile_id", FIRST_PROFILE_ID)
       .single();
     if (error) throw new Error(`Loading preferences failed: ${error.message}`);
     const preferences = {

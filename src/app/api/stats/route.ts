@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getSupabaseServerClient, CURRENT_USER_ID, selectAll } from "@/lib/supabase";
+import { getSupabaseServerClient, selectAll } from "@/lib/supabase";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import { MANUAL_PLATFORM } from "@/lib/mock-data";
 import type { Chance } from "@/lib/chance";
 import {
@@ -26,6 +27,7 @@ type SearchRow = Omit<StatsSearch, "run_at"> & { scrape_runs: { started_at: stri
 export async function GET() {
   const supabase = getSupabaseServerClient();
   try {
+    const profileId = await getActiveProfileId();
     // Without migration 028 the tracking tables don't exist yet: still show the
     // job-level numbers, and let the page say what's missing.
     const probe = await supabase.from("job_keywords").select("job_id").limit(1);
@@ -36,7 +38,7 @@ export async function GET() {
         supabase
           .from("jobs")
           .select("id, title, platform, status, job_matches(chance, blocker)")
-          .eq("user_id", CURRENT_USER_ID)
+          .eq("profile_id", profileId)
           .neq("platform", MANUAL_PLATFORM) // statistics are about what the scraper found
           .order("id")
           .range(from, to),
@@ -46,7 +48,7 @@ export async function GET() {
             supabase
               .from("job_keywords")
               .select("job_id, keyword, discovered")
-              .eq("user_id", CURRENT_USER_ID)
+              .eq("profile_id", profileId)
               .order("job_id")
               .order("keyword")
               .range(from, to),
@@ -59,7 +61,7 @@ export async function GET() {
               .select(
                 "scrape_run_id, keyword, portal, returned, new_jobs, result_cap, error, scrape_runs(started_at)",
               )
-              .eq("user_id", CURRENT_USER_ID)
+              .eq("profile_id", profileId)
               .order("id")
               .range(from, to),
           )
@@ -67,12 +69,12 @@ export async function GET() {
       supabase
         .from("settings")
         .select("scraper_search_keywords")
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         .maybeSingle(),
       supabase
         .from("scrape_runs")
         .select("id", { count: "exact", head: true })
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         .eq("status", "completed"),
     ]);
 

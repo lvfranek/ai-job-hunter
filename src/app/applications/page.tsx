@@ -18,6 +18,7 @@ import { ApplicationForm } from "@/components/applications/ApplicationForm";
 import { ImportCsvModal } from "@/components/applications/ImportCsvModal";
 import { formatAppliedDate } from "@/components/applications/format";
 import type { ApplicationRow } from "@/lib/applications";
+import type { JobProfile, JobProfilesResponse } from "@/lib/job-profiles";
 import {
   APPLIED_STATUSES,
   JOB_STATUSES,
@@ -86,6 +87,9 @@ export default function ApplicationsPage() {
   const [importing, setImporting] = useState(false);
   const [deleting, setDeleting] = useState<ApplicationRow | null>(null);
 
+  const [profiles, setProfiles] = useState<JobProfile[]>([]);
+  const [profileFilter, setProfileFilter] = useState("");
+
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -108,6 +112,21 @@ export default function ApplicationsPage() {
       ignore = true;
     };
   }, [reload]);
+
+  // The tracker covers all job profiles. Without the names it only loses the
+  // labels and the filter, so a failure here isn't worth an error.
+  useEffect(() => {
+    let ignore = false;
+    fetch("/api/job-profiles")
+      .then((res) => (res.ok ? (res.json() as Promise<JobProfilesResponse>) : null))
+      .then((data) => {
+        if (data && !ignore) setProfiles(data.profiles);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -158,8 +177,16 @@ export default function ApplicationsPage() {
     }
   }
 
+  const visible = profileFilter ? rows?.filter((r) => r.profile_id === profileFilter) : rows;
+
+  /** Where the job came from and, with several job profiles, which one it belongs to. */
+  function origin(row: ApplicationRow) {
+    const profile = profiles.length > 1 && profiles.find((p) => p.id === row.profile_id);
+    return profile ? `${sourceLabel(row.platform)} · ${profile.name}` : sourceLabel(row.platform);
+  }
+
   const count = (statuses: JobStatus[]) =>
-    rows?.filter((r) => r.status && statuses.includes(r.status)).length ?? 0;
+    visible?.filter((r) => r.status && statuses.includes(r.status)).length ?? 0;
 
   function actions(row: ApplicationRow) {
     return (
@@ -194,7 +221,22 @@ export default function ApplicationsPage() {
           title="Applications"
           description="Everything you applied to — jobs marked as applied on the dashboard, and ones you found elsewhere."
         />
-        <div className="mb-6 flex gap-2">
+        <div className="mb-6 flex flex-wrap gap-2">
+          {profiles.length > 1 && (
+            <Select
+              value={profileFilter}
+              onChange={(e) => setProfileFilter(e.target.value)}
+              aria-label="Filter by job profile"
+              className="w-44"
+            >
+              <option value="">All job profiles</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+          )}
           <button type="button" onClick={() => setImporting(true)} className={buttonSecondary}>
             <FileArrowUp size={15} />
             Import CSV
@@ -241,14 +283,14 @@ export default function ApplicationsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row) => (
+                  {visible?.map((row) => (
                     <tr key={row.id} className="border-t border-border align-middle">
                       <td className="px-5 py-2.5 whitespace-nowrap tabular-nums text-text-muted">
                         {formatAppliedDate(row.applied_at)}
                       </td>
                       <td className="px-3 py-2.5">
                         <TitleLink row={row} />
-                        <p className="text-[12px] text-text-faint">{sourceLabel(row.platform)}</p>
+                        <p className="text-[12px] text-text-faint">{origin(row)}</p>
                       </td>
                       <td className="px-3 py-2.5 text-text">{row.company}</td>
                       <td className="px-3 py-2.5">
@@ -265,13 +307,13 @@ export default function ApplicationsPage() {
 
               {/* Mobile: cards */}
               <ul className="divide-y divide-border md:hidden">
-                {rows.map((row) => (
+                {visible?.map((row) => (
                   <li key={row.id} className="space-y-2 p-4 text-[13px]">
                     <div>
                       <TitleLink row={row} />
                       <p className="text-text-muted">{row.company}</p>
                       <p className="text-[12px] text-text-faint">
-                        {formatAppliedDate(row.applied_at)} · {sourceLabel(row.platform)}
+                        {formatAppliedDate(row.applied_at)} · {origin(row)}
                         {row.salary && ` · ${row.salary}`}
                       </p>
                     </div>

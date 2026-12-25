@@ -1,5 +1,5 @@
 import { chanceLabels, chancesAtLeast, type Chance } from "@/lib/chance";
-import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
+import { getSupabaseServerClient } from "@/lib/supabase";
 import type { NotificationChance } from "@/lib/types";
 
 interface MatchRow {
@@ -17,7 +17,7 @@ interface MatchRow {
 
 // Never let a webhook failure fail the scrape/score pipeline that called this —
 // always wrapped in try/catch, always returns rather than throws.
-export async function notifyNewJobs(): Promise<boolean> {
+export async function notifyNewJobs(profileId: string): Promise<boolean> {
   const webhookUrl = process.env.NOTIFICATION_WEBHOOK_URL;
   if (!webhookUrl) return false;
 
@@ -25,7 +25,7 @@ export async function notifyNewJobs(): Promise<boolean> {
   const { data: settings } = await supabase
     .from("settings")
     .select("notification_min_chance")
-    .eq("user_id", CURRENT_USER_ID)
+    .eq("profile_id", profileId)
     .single();
   const minChance: NotificationChance =
     settings?.notification_min_chance === "very_good" ? "very_good" : "good";
@@ -33,7 +33,7 @@ export async function notifyNewJobs(): Promise<boolean> {
   const { data: matches } = await supabase
     .from("job_matches")
     .select("id, chance, reasoning, jobs(title, company, url, platform, posted_date)")
-    .eq("user_id", CURRENT_USER_ID)
+    .eq("profile_id", profileId)
     .is("notified_at", null)
     .in("chance", chancesAtLeast(minChance));
 

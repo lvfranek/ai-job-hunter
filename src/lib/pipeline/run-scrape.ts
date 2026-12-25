@@ -216,6 +216,7 @@ export async function runScrapePipeline(
       ...mapped,
       id: mapped.url,
       user_id: CURRENT_USER_ID,
+      profile_id: settings.profile_id,
       status: null,
       applied_at: null,
       salary: null,
@@ -248,6 +249,7 @@ export async function runScrapePipeline(
         .from("jobs")
         .insert({
           user_id: CURRENT_USER_ID,
+          profile_id: settings.profile_id,
           url: job.url,
           title: job.title,
           company: job.company,
@@ -291,6 +293,7 @@ export async function runScrapePipeline(
     try {
       await saveTrackingRows(
         supabase,
+        settings.profile_id,
         buildTrackingRows({
           runId,
           searches: searchResults,

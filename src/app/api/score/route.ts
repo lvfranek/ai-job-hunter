@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 import { isDemoRequest } from "@/lib/auth";
 import {
@@ -32,6 +33,7 @@ export async function POST(request: NextRequest) {
   const options = parseScoreOptions(await request.json().catch(() => null));
 
   const supabase = getSupabaseServerClient();
+  const profileId = await getActiveProfileId();
 
   // Clear out any zombie run (dead worker) so it can't linger as 'running'.
   await failStaleScoreRuns(supabase);
@@ -39,8 +41,8 @@ export async function POST(request: NextRequest) {
   let needsScoring: Awaited<ReturnType<typeof getJobsNeedingScoring>>["jobs"];
   let preferences: Awaited<ReturnType<typeof getJobsNeedingScoring>>["preferences"];
   try {
-    if (options.scope === "all") await markJobsForRescore(supabase, options);
-    ({ jobs: needsScoring, preferences } = await getJobsNeedingScoring(supabase));
+    if (options.scope === "all") await markJobsForRescore(supabase, profileId, options);
+    ({ jobs: needsScoring, preferences } = await getJobsNeedingScoring(supabase, profileId));
     needsScoring = needsScoring.filter((job) =>
       scoreFilterIncludes({ status: job.status, ageDays: jobAgeDays(job) }, options),
     );
@@ -64,7 +66,12 @@ export async function POST(request: NextRequest) {
 
   const { data: runData, error: runError } = await supabase
     .from("score_runs")
-    .insert({ user_id: CURRENT_USER_ID, status: "running", total: needsScoring.length })
+    .insert({
+      user_id: CURRENT_USER_ID,
+      profile_id: profileId,
+      status: "running",
+      total: needsScoring.length,
+    })
     .select()
     .single();
 

@@ -1,16 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, CURRENT_USER_ID, selectAll } from "@/lib/supabase";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import { APPLIED_STATUSES, MANUAL_PLATFORM } from "@/lib/mock-data";
 
 export async function GET() {
   const supabase = getSupabaseServerClient();
   try {
+    const profileId = await getActiveProfileId();
     // Paged read: a plain select stops at Supabase's 1000-row cap.
     const data = await selectAll((from, to) =>
       supabase
         .from("jobs")
         .select(`*, job_matches (*)`)
-        .eq("user_id", CURRENT_USER_ID)
+        .eq("profile_id", profileId)
         // Manual applications live on /applications only, never in the match feed.
         .neq("platform", MANUAL_PLATFORM)
         .order("created_at", { ascending: false })
@@ -27,10 +29,11 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   const supabase = getSupabaseServerClient();
   try {
+    const profileId = await getActiveProfileId();
     const body = await request.json();
     const { data, error } = await supabase
       .from("jobs")
-      .insert({ ...body, user_id: CURRENT_USER_ID })
+      .insert({ ...body, user_id: CURRENT_USER_ID, profile_id: profileId })
       .select();
 
     if (error) throw error;
@@ -48,6 +51,7 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const supabase = getSupabaseServerClient();
   try {
+    const profileId = await getActiveProfileId();
     const olderThanDays = Number(request.nextUrl.searchParams.get("olderThanDays"));
     if (!Number.isInteger(olderThanDays) || olderThanDays < 1) {
       return NextResponse.json(
@@ -61,7 +65,7 @@ export async function DELETE(request: NextRequest) {
     const { data, error } = await supabase
       .from("jobs")
       .delete()
-      .eq("user_id", CURRENT_USER_ID)
+      .eq("profile_id", profileId)
       .neq("platform", MANUAL_PLATFORM)
       .or(`status.is.null,status.not.in.(${APPLIED_STATUSES.join(",")})`)
       .or(`posted_date.lt.${cutoff},and(posted_date.is.null,created_at.lt.${cutoff})`)

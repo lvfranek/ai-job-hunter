@@ -6,6 +6,7 @@ import { SCORING_VERSION } from "@/lib/scoring-rules";
 import type { DbJob, JobMatch, JobWithMatch, Preferences, Profile, Settings } from "@/lib/types";
 import type { ParsedProfile } from "@/lib/ai/cv-reader";
 import type { CoverLetterLanguage } from "@/lib/ai/cover-letter-writer";
+import type { JobProfilesResponse } from "@/lib/job-profiles";
 import type { ApplicationRow } from "@/lib/applications";
 import { APPLIED_STATUSES, MANUAL_PLATFORM, type JobStatus } from "@/lib/mock-data";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@/lib/keyword-stats";
 
 const DEMO_USER_ID = "demo";
+const DEMO_PROFILE_ID = "demo-profile-it";
 
 /** ISO string for `days` ago — computed at call time so the demo always reads "N days ago". */
 function daysAgoIso(days: number): string {
@@ -384,6 +386,7 @@ function buildMatch(seed: JobSeed): JobMatch {
     id: `demo-match-${seed.slug}`,
     job_id: `demo-job-${seed.slug}`,
     user_id: DEMO_USER_ID,
+    profile_id: DEMO_PROFILE_ID,
     chance: seed.chance,
     requirements: seed.requirements,
     downgrades: seed.downgrades ?? [],
@@ -405,6 +408,7 @@ function buildJob(seed: JobSeed, forceScored: boolean): JobWithMatch {
   const base: DbJob = {
     id: `demo-job-${seed.slug}`,
     user_id: DEMO_USER_ID,
+    profile_id: DEMO_PROFILE_ID,
     url: seed.url,
     title: seed.title,
     company: seed.company,
@@ -460,6 +464,7 @@ export const demoApplications: ApplicationRow[] = [
       status: j.status as JobStatus,
       applied_at: j.applied_at,
       salary: null,
+      profile_id: j.profile_id,
       created_at: j.created_at,
     })),
   ...(
@@ -478,13 +483,21 @@ export const demoApplications: ApplicationRow[] = [
     status,
     applied_at: daysAgoIso(days).slice(0, 10),
     salary,
+    profile_id: DEMO_PROFILE_ID,
     created_at: daysAgoIso(days),
   })),
 ].sort((a, b) => (b.applied_at ?? "").localeCompare(a.applied_at ?? ""));
 
+/** Response shape of GET /api/job-profiles. */
+export const demoJobProfiles: JobProfilesResponse = {
+  profiles: [{ id: DEMO_PROFILE_ID, name: "Web development" }],
+  activeId: DEMO_PROFILE_ID,
+};
+
 export const demoPreferences: Preferences = {
   id: "demo-preferences",
   user_id: DEMO_USER_ID,
+  profile_id: DEMO_PROFILE_ID,
   own_skills:
     "React, TypeScript, JavaScript, Next.js, Node.js, Tailwind CSS, Git, PostgreSQL, Figma, " +
     "Storybook, Design systems, Web accessibility, Frontend testing, B.Sc. Media Informatics",
@@ -509,6 +522,7 @@ export const demoPreferences: Preferences = {
 export const demoSettings: Settings = {
   id: "demo-settings",
   user_id: DEMO_USER_ID,
+  profile_id: DEMO_PROFILE_ID,
   scraper_search_keywords: [
     "frontend developer",
     "react developer",
@@ -534,6 +548,7 @@ export const demoSettings: Settings = {
 export const demoProfile: Profile = {
   id: "demo-profile",
   user_id: DEMO_USER_ID,
+  profile_id: DEMO_PROFILE_ID,
   name: "Alex Demo",
   email: "alex.demo@example.com",
   phone: "+49 30 1234567",

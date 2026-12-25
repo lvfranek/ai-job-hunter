@@ -15,6 +15,7 @@ import {
 } from "@phosphor-icons/react/dist/ssr";
 import { useUnsavedChanges } from "@/lib/unsaved-changes";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ProfileSwitcher } from "@/components/ProfileSwitcher";
 
 const navItems = [
   { href: "/", label: "Dashboard", icon: SquaresFour },
@@ -111,7 +112,7 @@ export function Sidebar() {
   return (
     <aside className="sticky top-0 z-40 flex w-full shrink-0 border-b border-border bg-bg px-3 py-2 sm:top-(--banner-h) sm:h-[calc(100dvh-var(--banner-h))] sm:w-15 sm:flex-col sm:items-center sm:border-r sm:border-b-0 sm:px-0 sm:py-4">
       {/* Mobile: one row across the top, each control shrinking to fit.
-          Desktop: logo on top, the pages in the middle, logout at the bottom. */}
+          Desktop: logo and job profile on top, the pages in the middle, logout at the bottom. */}
       <Link
         href="/"
         onClick={(e) => guardNav(e, "/")}
@@ -121,6 +122,10 @@ export function Sidebar() {
         <Lightning size={17} weight="fill" />
         <NavTooltip label="AI Job Hunter" align="start" />
       </Link>
+
+      <ProfileSwitcher className={`${controlSize} sm:mt-3`}>
+        {(label) => <NavTooltip label={label} align="start" />}
+      </ProfileSwitcher>
 
       <nav
         aria-label="Main"

@@ -10,7 +10,8 @@ export const getSupabaseServerClient = () => {
   );
 };
 
-// Single-user ID for v1
+// Single-user ID for v1. What belongs to one job profile (settings, preferences,
+// jobs, runs …) is filtered by profile_id instead — see job-profiles-server.ts.
 export const CURRENT_USER_ID = "user_1";
 
 /**

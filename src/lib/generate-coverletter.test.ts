@@ -9,6 +9,7 @@ import type { DbJob, Profile } from "./types";
 const profile: Profile = {
   id: "p",
   user_id: "u",
+  profile_id: "u",
   name: "Max Mustermann",
   email: "max@example.com",
   phone: "+49 170 1234567",
@@ -24,6 +25,7 @@ const profile: Profile = {
 const job: DbJob = {
   id: "j",
   user_id: "u",
+  profile_id: "u",
   url: "https://example.com/job",
   title: "Junior Frontend Developer",
   company: "Acme GmbH",

@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getActiveProfileId } from "@/lib/job-profiles-server";
 import { getSupabaseServerClient, CURRENT_USER_ID } from "@/lib/supabase";
 
 export async function GET() {
   const supabase = getSupabaseServerClient();
   try {
+    const profileId = await getActiveProfileId();
     const { data, error } = await supabase
       .from("settings")
       .select("*")
-      .eq("user_id", CURRENT_USER_ID)
+      .eq("profile_id", profileId)
       .single();
 
     if (error && error.code !== "PGRST116") throw error;
@@ -43,10 +45,14 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   const supabase = getSupabaseServerClient();
   try {
+    const profileId = await getActiveProfileId();
     const body = await request.json();
     const { data, error } = await supabase
       .from("settings")
-      .upsert({ ...body, user_id: CURRENT_USER_ID }, { onConflict: "user_id" })
+      .upsert(
+        { ...body, user_id: CURRENT_USER_ID, profile_id: profileId },
+        { onConflict: "profile_id" },
+      )
       .select();
 
     if (error) throw error;

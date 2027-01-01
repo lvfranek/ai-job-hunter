@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   activeProfiles,
+  automationMessage,
   DEFAULT_AUTOMATION,
   packQueue,
+  planSteps,
+  runSlot,
   sanitizeAutomation,
   searchesPerDay,
 } from "./automation";
@@ -26,7 +29,6 @@ describe("sanitizeAutomation", () => {
       profile_ids: ["a", "a", 1],
       packs_per_day: 99,
       max_age_days: 0,
-      max_applications: 0,
       telegram_enabled: false,
     });
     expect(s).toEqual({
@@ -35,7 +37,6 @@ describe("sanitizeAutomation", () => {
       profile_ids: ["a"],
       packs_per_day: 4,
       max_age_days: 1,
-      max_applications: 0,
       telegram_enabled: false,
     });
   });
@@ -80,5 +81,57 @@ describe("activeProfiles and searchesPerDay", () => {
   it("counts keywords × boards", () => {
     expect(searchesPerDay(profiles, { profile_ids: [], packs_per_day: 2 })).toBe(50 + 28);
     expect(searchesPerDay(profiles, { profile_ids: ["it"], packs_per_day: 1 })).toBe(25);
+  });
+});
+
+describe("runSlot", () => {
+  it("opens at the start time for three hours, in German time", () => {
+    expect(runSlot(new Date("2027-01-02T01:59:00Z"), "03:00")).toBeNull();
+    expect(runSlot(new Date("2027-01-02T02:00:00Z"), "03:00")).toBe("2027-01-02");
+    expect(runSlot(new Date("2027-01-02T04:59:00Z"), "03:00")).toBe("2027-01-02");
+    expect(runSlot(new Date("2027-01-02T05:00:00Z"), "03:00")).toBeNull();
+    expect(runSlot(new Date("2027-07-02T01:00:00Z"), "03:00")).toBe("2027-07-02"); // summer
+  });
+
+  it("keeps the day when a late run crosses midnight", () => {
+    expect(runSlot(new Date("2027-01-01T22:30:00Z"), "23:30")).toBe("2027-01-01");
+    expect(runSlot(new Date("2027-01-02T00:10:00Z"), "23:30")).toBe("2027-01-01");
+  });
+});
+
+describe("planSteps", () => {
+  it("scrapes every pack, then scores each profile once", () => {
+    const profiles = [
+      { id: "it", name: "IT", boards: 5, packs: [pack("1"), pack("2"), pack("3")] },
+      { id: "pm", name: "Marketing", boards: 5, packs: [pack("a")] },
+      { id: "x", name: "Empty", boards: 5, packs: [] },
+    ];
+    const steps = planSteps(profiles, { profile_ids: [], packs_per_day: 2 });
+    expect(steps.map((s) => `${s.type} ${s.profileId}`)).toEqual([
+      "scrape it",
+      "scrape it",
+      "scrape pm",
+      "score it",
+      "score pm",
+    ]);
+  });
+});
+
+describe("automationMessage", () => {
+  it("lists title and work arrangement per profile", () => {
+    expect(
+      automationMessage(
+        [
+          { profile: "IT", title: "AI Engineer", work: "hybrid" },
+          { profile: "Marketing", title: "Campaign Manager", work: "remote" },
+        ],
+        0,
+      ),
+    ).toBe(
+      "2 neue gute Jobs\n\nIT (1)\n• AI Engineer – Hybrid\n\nMarketing (1)\n• Campaign Manager – Remote",
+    );
+    expect(automationMessage([], 1)).toBe(
+      "Heute keine neuen guten Jobs\n\n1 Schritt(e) fehlgeschlagen, siehe Settings",
+    );
   });
 });

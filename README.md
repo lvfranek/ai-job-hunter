@@ -120,13 +120,21 @@ one profile per call: `POST /api/cron/scrape?profile=<name>` (without it, the fi
 
 ## Daily automation
 
-Scraping Settings → Automation stores when a daily run starts, which profiles it covers, how many
-keyword packs it searches and how many applications it may prepare. The run itself is a script on
-your own computer. It talks to these endpoints, with `CRON_SECRET` as the bearer token:
+Scraping Settings → Automation scrapes and scores every job profile once a day, entirely in the
+cloud. It's off until you switch it on. Each day takes the keyword packs that haven't run for the
+longest.
 
-- `GET /api/cron/automation`: the settings, and per profile the keyword packs that are up next
-- `POST /api/cron/scrape?profile=<name>&step=scrape` with `{ "keywords": [], "maxAgeDays": 3 }`
-- `POST /api/cron/scrape?profile=<name>&step=score`: repeat until `remaining` is 0
+Setup: run migrations `043` and `044`, then add two secrets in the Supabase SQL editor:
+
+```sql
+SELECT vault.create_secret('https://<your app>', 'automation_app_url');
+SELECT vault.create_secret('<CRON_SECRET>', 'automation_cron_secret');
+```
+
+Every 5 minutes the database checks whether a run is due and only then calls
+`POST /api/cron/automation`, which does one step per call (scrape one pack, or score one profile).
+For a Telegram message with the new good jobs, create a bot with @BotFather, write to it once and
+save its token under API keys.
 
 ## Environment Variables
 

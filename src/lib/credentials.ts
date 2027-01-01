@@ -9,10 +9,16 @@ const ENV_FALLBACK = {
   apify_scraper_stepstone: process.env.APIFY_SCRAPER_STEPSTONE,
   apify_scraper_arbeitsagentur: process.env.APIFY_SCRAPER_ARBEITSAGENTUR,
   openrouter_api_key: process.env.OPENROUTER_API_KEY,
+  telegram_bot_token: process.env.TELEGRAM_BOT_TOKEN,
+  telegram_chat_id: process.env.TELEGRAM_CHAT_ID,
 } as const;
 
 export type CredentialKey = keyof typeof ENV_FALLBACK;
-export const SECRET_KEYS: CredentialKey[] = ["apify_api_key", "openrouter_api_key"];
+export const SECRET_KEYS: CredentialKey[] = [
+  "apify_api_key",
+  "openrouter_api_key",
+  "telegram_bot_token",
+];
 
 function getEncryptionKey(): Buffer {
   const hex = process.env.CREDENTIALS_ENCRYPTION_KEY;
@@ -71,17 +77,15 @@ export async function setCredential(key: CredentialKey, value: string): Promise<
     if (error) throw error;
     return;
   }
-  const { error } = await supabase
-    .from("credentials")
-    .upsert(
-      {
-        user_id: CURRENT_USER_ID,
-        key,
-        encrypted_value: encrypt(value),
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,key" },
-    );
+  const { error } = await supabase.from("credentials").upsert(
+    {
+      user_id: CURRENT_USER_ID,
+      key,
+      encrypted_value: encrypt(value),
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "user_id,key" },
+  );
   if (error) throw error;
 }
 

@@ -6,7 +6,6 @@ import { CheckboxRow, Field, FieldGroup, SettingsSection, textInputClass } from 
 import {
   activeProfiles,
   MAX_AGE_DAYS,
-  MAX_APPLICATIONS,
   MAX_PACKS_PER_DAY,
   searchesPerDay,
   type AutomationData,
@@ -28,19 +27,20 @@ const runDots: Record<AutomationRun["status"], string> = {
 
 function LastRun({ run }: { run: AutomationRun | null }) {
   if (!run) return <p>No run yet.</p>;
-  const written = run.applications.length;
   return (
     <>
       <p className="flex items-center gap-1.5 text-text-muted">
         <span className={`size-2 rounded-full ${runDots[run.status]}`} aria-hidden="true" />
         {run.run_date}: {runLabels[run.status]}
-        {run.status === "running" && run.step ? ` (${run.step})` : ""}
       </p>
       <p>
-        {run.jobs_stored} new jobs, {run.jobs_scored} scored, {written} application
-        {written === 1 ? "" : "s"} written
+        {run.jobs_stored} new jobs, {run.jobs_scored} scored, {run.good_jobs} good or better
       </p>
-      {run.error && <p className="break-words text-rose-800">{run.error}</p>}
+      {run.errors.map((error) => (
+        <p key={error} className="break-words text-rose-800">
+          {error}
+        </p>
+      ))}
     </>
   );
 }
@@ -64,11 +64,7 @@ export function AutomationSection({
     if (next.length > 0) set({ profile_ids: next.length === profiles.length ? [] : next });
   }
 
-  const number = (
-    key: "packs_per_day" | "max_age_days" | "max_applications",
-    min: number,
-    max: number,
-  ) => (
+  const number = (key: "packs_per_day" | "max_age_days", min: number, max: number) => (
     <input
       id={`automation-${key}`}
       type="number"
@@ -86,10 +82,9 @@ export function AutomationSection({
       description={
         <>
           <p>
-            Once a day: scrape, score, pick the best jobs and write the applications. Nothing is
-            sent — you apply yourself.
+            Scrapes and scores new jobs once a day. Runs in the cloud, your computer can be off.
           </p>
-          <p>Applies to all job profiles. Runs on your computer, so it has to be on.</p>
+          <p>One setup for all job profiles.</p>
         </>
       }
     >
@@ -120,7 +115,7 @@ export function AutomationSection({
             <Field
               label="Start time"
               htmlFor="automation-time"
-              hint={<p>If the computer is asleep, the run starts when it wakes up.</p>}
+              hint={<p>German time. Takes up to an hour.</p>}
             >
               <input
                 id="automation-time"
@@ -129,13 +124,6 @@ export function AutomationSection({
                 onChange={(e) => set({ run_time: e.target.value })}
                 className={textInputClass}
               />
-            </Field>
-            <Field
-              label="Applications per profile"
-              htmlFor="automation-max_applications"
-              hint={<p>At most, per day. The rest is written the next day.</p>}
-            >
-              {number("max_applications", 0, MAX_APPLICATIONS)}
             </Field>
             <Field
               label="Keyword packs per profile"
@@ -159,7 +147,7 @@ export function AutomationSection({
           </div>
 
           <Checkbox
-            label="Telegram message after each run"
+            label="Telegram message with the new good jobs"
             checked={settings.telegram_enabled}
             onChange={() => set({ telegram_enabled: !settings.telegram_enabled })}
           />

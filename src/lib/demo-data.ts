@@ -622,18 +622,10 @@ export const demoAutomation: AutomationData = {
   lastRun: {
     run_date: daysAgoIso(0).slice(0, 10),
     status: "completed",
-    step: null,
     jobs_stored: 42,
     jobs_scored: 42,
-    applications: [
-      {
-        profile: "Web development",
-        title: "Frontend Developer",
-        company: "Example GmbH",
-        work: "remote",
-      },
-    ],
-    error: null,
+    good_jobs: 5,
+    errors: [],
     ended_at: daysAgoIso(0),
   },
 };

@@ -6,6 +6,7 @@ import {
   SECRET_KEYS,
   type CredentialKey,
 } from "@/lib/credentials";
+import { telegramChat } from "@/lib/telegram";
 
 const CONFIG_KEYS: CredentialKey[] = [
   "apify_scraper_indeed",
@@ -13,6 +14,7 @@ const CONFIG_KEYS: CredentialKey[] = [
   "apify_scraper_xing",
   "apify_scraper_stepstone",
   "apify_scraper_arbeitsagentur",
+  "telegram_chat_id",
 ];
 
 export async function GET() {
@@ -44,6 +46,11 @@ export async function POST(request: NextRequest) {
     await Promise.all(
       entries.map(([key, value]) => setCredential(key as CredentialKey, value ?? "")),
     );
+
+    // Finds the chat ID right away: Telegram keeps messages to a bot for one day only.
+    if (body.secrets?.telegram_bot_token) {
+      await telegramChat().catch(() => console.error("Telegram chat lookup failed"));
+    }
 
     return NextResponse.json({ ok: true });
   } catch (error) {

@@ -15,7 +15,7 @@ letter for the ones you like. Works for any profession, not just software.
 | Database | Supabase (Postgres, RLS)                                                                                                       |
 | Scraping | Apify (Indeed, LinkedIn, Xing, Stepstone, Arbeitsagentur)                                                                      |
 | AI       | OpenRouter: `claude-haiku-5.5` (scoring, thinking off), `qwen3-next-80b-a3b-instruct` (CV parsing), answers validated with Zod |
-| Quality  | Vitest (234 tests), GitHub Actions, an eval with the real model                                                                |
+| Quality  | Vitest (274 tests), GitHub Actions, an eval with the real model                                                                |
 | Hosting  | Vercel                                                                                                                         |
 
 ## How Scoring Works
@@ -67,7 +67,8 @@ What it found and how it works: [eval/README.md](eval/README.md).
 - **CV import** — fills in your skills and contact details from a CV. The file isn't stored.
 - **Application tracker** — every application in one list, added from the dashboard, by hand or from CSV.
 - **Keyword stats** — shows which search keywords actually find jobs worth applying to.
-- **Scheduled scans** — a cron endpoint scrapes and scores, then posts new good matches to a webhook.
+- **Daily automation** — scrapes and scores every night in the cloud, rotates through your keyword packs and sends the new good jobs to Telegram. Start time and packs are set in the app.
+- **Scheduled scans** — a cron endpoint for your own scheduler, posts new good matches to a webhook.
 
 ## Live Demo
 
@@ -133,8 +134,8 @@ SELECT vault.create_secret('<CRON_SECRET>', 'automation_cron_secret');
 
 Every 5 minutes the database checks whether a run is due and only then calls
 `POST /api/cron/automation`, which does one step per call (scrape one pack, or score one profile).
-For a Telegram message with the new good jobs, create a bot with @BotFather, write to it once and
-save its token under API keys.
+For a Telegram message with the new good jobs, create a bot with @BotFather, paste its token in the
+Automation section, click "Open Telegram" and press Start. A test message confirms the connection.
 
 ## Environment Variables
 
@@ -148,7 +149,7 @@ save its token under API keys.
 | `OPENROUTER_API_KEY`         | OpenRouter key                              | Or in Settings     |
 | `APIFY_API_KEY`              | Apify token                                 | Or in Settings     |
 | `APIFY_SCRAPER_*`            | Apify actor id per job board                | Or in Settings     |
-| `CRON_SECRET`                | Bearer token for `POST /api/cron/scrape`    | For scheduled runs |
+| `CRON_SECRET`                | Bearer token for the `/api/cron/*` routes   | For scheduled runs |
 | `NOTIFICATION_WEBHOOK_URL`   | Gets new good matches after a scheduled run | No                 |
 
 ## Tests

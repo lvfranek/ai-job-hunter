@@ -16,16 +16,14 @@ interface ConfigForm {
   apify_scraper_xing: string;
   apify_scraper_stepstone: string;
   apify_scraper_arbeitsagentur: string;
-  telegram_chat_id: string;
 }
 
 const SECRETS: {
-  key: "apify_api_key" | "openrouter_api_key" | "telegram_bot_token";
+  key: "apify_api_key" | "openrouter_api_key";
   label: string;
 }[] = [
   { key: "apify_api_key", label: "Apify API token" },
   { key: "openrouter_api_key", label: "OpenRouter API key" },
-  { key: "telegram_bot_token", label: "Telegram bot token" },
 ];
 
 const CONFIG_FIELDS: { key: keyof ConfigForm; label: string }[] = [
@@ -34,7 +32,6 @@ const CONFIG_FIELDS: { key: keyof ConfigForm; label: string }[] = [
   { key: "apify_scraper_xing", label: "Xing actor ID" },
   { key: "apify_scraper_stepstone", label: "Stepstone actor ID" },
   { key: "apify_scraper_arbeitsagentur", label: "Arbeitsagentur actor ID" },
-  { key: "telegram_chat_id", label: "Telegram chat ID (found automatically)" },
 ];
 
 const EMPTY_CONFIG: ConfigForm = {
@@ -43,7 +40,6 @@ const EMPTY_CONFIG: ConfigForm = {
   apify_scraper_xing: "",
   apify_scraper_stepstone: "",
   apify_scraper_arbeitsagentur: "",
-  telegram_chat_id: "",
 };
 
 function statusText(status: SecretStatus | undefined) {
@@ -131,8 +127,7 @@ export function ApiKeysSection({ onDirtyChange }: { onDirtyChange: (dirty: boole
   const description = (
     <p>
       Your own Apify and OpenRouter credentials — stored encrypted, only used server-side. Leave
-      blank to keep the value already configured via .env.local. For Telegram, create a bot with
-      @BotFather and write to it once before saving its token.
+      blank to keep the value already configured via .env.local.
     </p>
   );
 

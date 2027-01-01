@@ -14,11 +14,7 @@ const ENV_FALLBACK = {
 } as const;
 
 export type CredentialKey = keyof typeof ENV_FALLBACK;
-export const SECRET_KEYS: CredentialKey[] = [
-  "apify_api_key",
-  "openrouter_api_key",
-  "telegram_bot_token",
-];
+export const SECRET_KEYS: CredentialKey[] = ["apify_api_key", "openrouter_api_key"];
 
 function getEncryptionKey(): Buffer {
   const hex = process.env.CREDENTIALS_ENCRYPTION_KEY;

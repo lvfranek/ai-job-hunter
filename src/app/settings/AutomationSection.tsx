@@ -1,5 +1,6 @@
 "use client";
 
+import { TelegramConnect } from "./TelegramConnect";
 import { Checkbox } from "@/components/Checkbox";
 import { Switch } from "@/components/controls";
 import { CheckboxRow, Field, FieldGroup, SettingsSection, textInputClass } from "@/components/form";
@@ -151,6 +152,7 @@ export function AutomationSection({
             checked={settings.telegram_enabled}
             onChange={() => set({ telegram_enabled: !settings.telegram_enabled })}
           />
+          {settings.telegram_enabled && <TelegramConnect />}
 
           <div className="space-y-3 text-[12px] leading-relaxed text-text-faint">
             <div>

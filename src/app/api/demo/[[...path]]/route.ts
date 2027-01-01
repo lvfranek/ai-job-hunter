@@ -82,6 +82,8 @@ async function handle(request: NextRequest): Promise<NextResponse> {
         return NextResponse.json(demoKeywordLibrary);
       case "/automation":
         return NextResponse.json(demoAutomation);
+      case "/telegram":
+        return NextResponse.json({ bot: "demo_bot", connected: true });
       case "/job-profiles":
         return NextResponse.json(demoJobProfiles);
       case "/applications":
@@ -165,6 +167,10 @@ async function handle(request: NextRequest): Promise<NextResponse> {
   if (method === "POST" && ["/profile", "/settings", "/automation"].includes(path)) {
     const body = await readJson(request);
     return NextResponse.json({ ...body, demo: true });
+  }
+
+  if (method === "POST" && path === "/telegram") {
+    return NextResponse.json({ bot: "demo_bot", connected: true, demo: true });
   }
 
   if (method === "POST" && path === "/credentials") {

@@ -15,6 +15,7 @@ import {
   demoCredentials,
   demoScrapeStatus,
   demoKeywordLibrary,
+  demoAutomation,
   demoScoreStatus,
   demoStats,
   demoApplications,
@@ -79,6 +80,8 @@ async function handle(request: NextRequest): Promise<NextResponse> {
         return NextResponse.json(demoStats);
       case "/keywords":
         return NextResponse.json(demoKeywordLibrary);
+      case "/automation":
+        return NextResponse.json(demoAutomation);
       case "/job-profiles":
         return NextResponse.json(demoJobProfiles);
       case "/applications":
@@ -159,7 +162,7 @@ async function handle(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ ready: true, ...body, demo: true });
   }
 
-  if (method === "POST" && (path === "/profile" || path === "/settings")) {
+  if (method === "POST" && ["/profile", "/settings", "/automation"].includes(path)) {
     const body = await readJson(request);
     return NextResponse.json({ ...body, demo: true });
   }

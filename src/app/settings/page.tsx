@@ -19,7 +19,9 @@ import { useDirtyGuard } from "@/lib/unsaved-changes";
 import { KEYWORD_SLOTS, normalizeKeyword, type KeywordStat } from "@/lib/keyword-stats";
 import { dedupeKeywords, MAX_LIBRARY, type KeywordLibraryData } from "@/lib/keyword-library";
 import type { NotificationChance } from "@/lib/types";
+import { sanitizeAutomation, type AutomationData } from "@/lib/automation";
 import { ApiKeysSection } from "./ApiKeysSection";
+import { AutomationSection } from "./AutomationSection";
 import { KeywordLibrary, StrengthPill } from "./KeywordLibrary";
 
 // Each portal is scraped once per keyword (most job boards return nothing for
@@ -112,10 +114,17 @@ export default function SettingsPage() {
   });
   const [keywordSnapshot, setKeywordSnapshot] = useState("");
   const [keywordStats, setKeywordStats] = useState<KeywordStat[]>([]);
+  // The daily automation (migration 043): shared by all profiles, same Save button.
+  const [automation, setAutomation] = useState<AutomationData | null>(null);
+  const [automationSnapshot, setAutomationSnapshot] = useState("");
+  const automationDirty = Boolean(
+    automation?.ready && JSON.stringify(automation.settings) !== automationSnapshot,
+  );
   const keywordsDirty = keywordData.ready && JSON.stringify(keywordData) !== keywordSnapshot;
 
   useDirtyGuard(
-    (!loading && (JSON.stringify(form) !== savedSnapshot || keywordsDirty)) || apiKeysDirty,
+    (!loading && (JSON.stringify(form) !== savedSnapshot || keywordsDirty || automationDirty)) ||
+      apiKeysDirty,
   );
 
   useEffect(() => {
@@ -136,6 +145,14 @@ export default function SettingsPage() {
         setKeywordSnapshot(JSON.stringify(data));
       })
       .catch((e) => console.error("Loading keyword library failed:", e));
+    fetch("/api/automation")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AutomationData | null) => {
+        if (!data) return;
+        setAutomation(data);
+        setAutomationSnapshot(JSON.stringify(data.settings));
+      })
+      .catch((e) => console.error("Loading automation failed:", e));
     // Strength per keyword — the same numbers as the Statistics page.
     fetch("/api/stats")
       .then((res) => (res.ok ? res.json() : null))
@@ -191,6 +208,17 @@ export default function SettingsPage() {
         setKeywordData(nextKeywords);
         setKeywordSnapshot(JSON.stringify(nextKeywords));
       }
+      if (automation?.ready && automationDirty) {
+        const settings = sanitizeAutomation(automation.settings);
+        const autoRes = await fetch("/api/automation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings),
+        });
+        if (!autoRes.ok) throw new Error("Failed to save automation");
+        setAutomation({ ...automation, settings });
+        setAutomationSnapshot(JSON.stringify(settings));
+      }
       setForm(normalizedForm);
       setSavedSnapshot(JSON.stringify(normalizedForm));
       setMessage(data?.demo ? DEMO_SAVE_MESSAGE : "Settings saved");
@@ -206,7 +234,8 @@ export default function SettingsPage() {
   const estimatedRuns = activeKeywordCount * activeBoardCount;
   const estimatedMaxJobs = estimatedRuns * (form.scraper_results_per_scan || 0);
 
-  const dirty = !loading && (JSON.stringify(form) !== savedSnapshot || keywordsDirty);
+  const dirty =
+    !loading && (JSON.stringify(form) !== savedSnapshot || keywordsDirty || automationDirty);
   const statOf = (keyword: string) =>
     keywordStats.find((s) => normalizeKeyword(s.keyword) === normalizeKeyword(keyword)) ?? null;
 
@@ -423,6 +452,13 @@ export default function SettingsPage() {
               </CheckboxRow>
             </FieldGroup>
           </SettingsSection>
+
+          {automation && (
+            <AutomationSection
+              data={automation}
+              onChange={(settings) => setAutomation({ ...automation, settings })}
+            />
+          )}
 
           <SettingsSection
             title="Notifications"

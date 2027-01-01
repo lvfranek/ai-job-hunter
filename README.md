@@ -118,6 +118,16 @@ own keywords, scoring preferences, cover letter profile, jobs and statistics; AP
 application tracker are shared. A job belongs to the profile that found it first. Scheduled runs take
 one profile per call: `POST /api/cron/scrape?profile=<name>` (without it, the first one).
 
+## Daily automation
+
+Scraping Settings → Automation stores when a daily run starts, which profiles it covers, how many
+keyword packs it searches and how many applications it may prepare. The run itself is a script on
+your own computer. It talks to these endpoints, with `CRON_SECRET` as the bearer token:
+
+- `GET /api/cron/automation`: the settings, and per profile the keyword packs that are up next
+- `POST /api/cron/scrape?profile=<name>&step=scrape` with `{ "keywords": [], "maxAgeDays": 3 }`
+- `POST /api/cron/scrape?profile=<name>&step=score`: repeat until `remaining` is 0
+
 ## Environment Variables
 
 | Variable                     | Description                                 | Required           |

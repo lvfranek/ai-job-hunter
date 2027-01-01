@@ -6,13 +6,14 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Public / self-authenticating endpoints.
-  // /api/cron/scrape has its own bearer-token auth (CRON_SECRET) for external
+  // /api/cron/* has its own bearer-token auth (CRON_SECRET) for external
   // schedulers that can't hold the session cookie — enforced in the route itself.
   if (
     pathname === "/login" ||
     pathname === "/api/auth/login" ||
     pathname === "/api/auth/demo" ||
-    pathname === "/api/cron/scrape"
+    pathname === "/api/cron/scrape" ||
+    pathname === "/api/cron/automation"
   ) {
     return NextResponse.next();
   }

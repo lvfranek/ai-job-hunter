@@ -1,6 +1,7 @@
 // Fixtures for guest/demo mode. Everything a demo visitor sees comes from here —
 // no Supabase, no Apify, no OpenRouter, no webhook. See src/app/api/demo and
 // src/proxy.ts for how these get served.
+import { DEFAULT_AUTOMATION, type AutomationData } from "@/lib/automation";
 import { CHANCES, type Chance, type Requirement } from "@/lib/chance";
 import { SCORING_VERSION } from "@/lib/scoring-rules";
 import type { DbJob, JobMatch, JobWithMatch, Preferences, Profile, Settings } from "@/lib/types";
@@ -609,6 +610,32 @@ export const demoKeywordLibrary = {
     },
     { name: "Broad", keywords: ["full-stack developer", "junior software engineer"] },
   ],
+};
+
+/** Response shape of GET /api/automation. */
+export const demoAutomation: AutomationData = {
+  ready: true,
+  settings: { ...DEFAULT_AUTOMATION, enabled: true },
+  profiles: [
+    { id: DEMO_PROFILE_ID, name: "Web development", boards: 4, packs: demoKeywordLibrary.packs },
+  ],
+  lastRun: {
+    run_date: daysAgoIso(0).slice(0, 10),
+    status: "completed",
+    step: null,
+    jobs_stored: 42,
+    jobs_scored: 42,
+    applications: [
+      {
+        profile: "Web development",
+        title: "Frontend Developer",
+        company: "Example GmbH",
+        work: "remote",
+      },
+    ],
+    error: null,
+    ended_at: daysAgoIso(0),
+  },
 };
 
 /** Response shape of GET /api/scrape/status. */
